@@ -20,6 +20,10 @@ class World:
         self.odds = np.zeros((N, N), np.float32)  # below zero is open floor, above zero is an obstacle
         self.kinds = np.zeros((5, N, N), np.float32)
         self.penalty = np.zeros((N, N), np.float32)
+        self.felt = {}  # cells the player has bumped into: times touched, and when to stop believing it
+        self.t = 0
+        self.visited = np.zeros((N, N), bool)
+        self.tried = np.zeros((N, N), bool)  # walls where Use has been pressed
 
     def cell(self, xy):
         return np.floor((np.asarray(xy) - self.origin) / CELL).astype(int)
@@ -28,6 +32,7 @@ class World:
         return self.origin + (np.asarray(c) + 0.5) * CELL
 
     def update(self, pose, block, kind, sd=None):
+        self.t += 1
         x, y, a = pose
         z = np.clip(block, 1, None)
         dirs = np.stack([np.cos(a) - TAN * np.sin(a), np.sin(a) + TAN * np.cos(a)], 1)  # per unit of forward depth
@@ -51,6 +56,27 @@ class World:
             self.odds[here[0] - 1 : here[0] + 2, here[1] - 1 : here[1] + 2], 0.0
         )
         self.odds[tuple(here)] = -3
+        self.felt.pop(tuple(here), None)
+        self.visited[tuple(here)] = True
+        for c, (_, until) in self.felt.items():
+            if self.t < until:
+                self.odds[c] = 4
+
+    def touch(self, xy, side):
+        """The player pushed towards `side` (a unit vector along one map axis) and did not move: something solid is there.
+
+        A window with a low sill looks like open floor from close by, so touch overrules sight. Belief fades, because it may
+        have been a door or a monster, but lasts longer each time.
+        """
+        fresh = False
+        for across in (-12, 0, 12):
+            c = tuple(int(v) for v in self.cell(xy + 22 * side + across * side[::-1]))
+            times, until = self.felt.get(c, (0, 0))
+            if self.t >= until - 30:
+                fresh = fresh or self.t >= until
+                times += self.t >= until
+                self.felt[c] = (times, self.t + 150 * 4**times)
+        return fresh
 
     def _index(self, pts):
         c = np.floor((pts - self.origin) / CELL).astype(int)
@@ -95,6 +121,19 @@ class World:
                 best = cells[np.argmin(dist[cells[:, 0], cells[:, 1]])]
                 clusters.append((float(dist[tuple(best)]), len(cells), best + lo))
 
+        # Places to try for a door that was not recognised: beside a wall with unseen ground behind it, dead ends first.
+        area = tuple(slice(a, b) for a, b in zip(lo, hi))
+        wall = self.odds[area] > 0.5
+        behind = ndimage.uniform_filter(unknown.astype(np.float32), 19) > 0.2
+        beside = np.isfinite(dist) & (sub > 0) & ndimage.binary_dilation(wall & behind & ~self.tried[area], iterations=2)
+        probes = []
+        if beside.any():
+            lonely = np.minimum(ndimage.distance_transform_edt(~self.visited[area]), 20)
+            c = np.unravel_index(np.argmin(np.where(beside, dist - 6 * lonely, np.inf)), dist.shape)
+            walls = np.argwhere(wall & behind & ~self.tried[area])
+            w = walls[np.argmin(np.hypot(*(walls - c).T))]
+            probes.append((float(dist[c]), self.centre(w + lo), np.array(c) + lo))
+
         def reach(xy, within=4):
             """Cheapest reachable cell close to a point, with its cost."""
             c = self.cell(xy) - lo
@@ -108,7 +147,11 @@ class World:
         def route(cell):
             return [self.centre(np.array(c) + lo) for c in search.traceback(tuple(np.asarray(cell) - lo))]
 
-        return clusters, reach, route
+        return clusters, probes, reach, route
+
+    def mark_tried(self, xy, radius=3):
+        c = self.cell(xy)
+        self.tried[c[0] - radius : c[0] + radius + 1, c[1] - radius : c[1] + radius + 1] = True
 
     def unseen_near(self, xy, radius=6):
         """Is there still unknown ground around this point, such as behind a closed door?"""

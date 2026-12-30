@@ -23,7 +23,7 @@ class Pilot:
         self.t = 0
         self.goal, self.path, self.goal_kind = None, [], ""
         self.sent = []  # turn direction of the last few frames, still in flight
-        self.track = []
+        self.track, self.pushed = [], []
         self.unstick = 0
         self.engaged = 0
         self.ignore_until = 0
@@ -35,13 +35,38 @@ class Pilot:
         """One frame. Returns the set of keys to hold."""
         self.t += 1
         self.world.update(pose, percept["block"], percept["block_kind"], percept.get("block_sd"))
-        self.track.append(pose[:2])
+        self.track.append(np.array(pose[:2]))
+        self._feel(pose)
         keys = self._fight(pose, percept, hud)
         if keys is None:
             keys = self._travel(pose, percept)
         turn = (LEFT in keys) - (RIGHT in keys)
         self.sent = (self.sent + [turn])[-self.delay :]
+        self.pushed.append(self._push(pose[2], keys))
         return keys
+
+    @staticmethod
+    def _push(heading, keys):
+        ahead, left = (UP in keys) - (DOWN in keys), (STRAFE_L in keys) - (STRAFE_R in keys)
+        c, s = np.cos(heading), np.sin(heading)
+        return np.array([ahead * c - left * s, ahead * s + left * c])
+
+    def _feel(self, pose):
+        """Notice walls by touch: a third of a second of pushing one way without getting anywhere."""
+        n = 10
+        if len(self.track) <= n + self.delay or self.t % 3:
+            return
+        push = np.array(self.pushed[-n - self.delay : -self.delay])
+        gone = self.track[-1] - self.track[-1 - n]
+        for axis in (0, 1):
+            p = push[:, axis]
+            if np.abs(p).min() > 0.35 and (p > 0).all() | (p < 0).all() and gone[axis] * np.sign(p[0]) < 0.8 * np.abs(p).sum():
+                side = np.zeros(2)
+                side[axis] = np.sign(p[0])
+                if self.world.touch(self.track[-1], side):
+                    self.path = []
+                    if self.t >= self.use_again:  # it may be a door that was not recognised
+                        self.use_until, self.use_again = self.t + 3, self.t + 80
 
     def _turn(self, error, fine=False):
         """Hold a turn key only while the turn already on its way falls short of the target."""
@@ -70,7 +95,7 @@ class Pilot:
         return keys
 
     def _choose(self, pose):
-        clusters, reach, route = self.world.plan(pose)
+        clusters, probes, reach, route = self.world.plan(pose)
         options = []
         for kind, name, votes, bonus in ((EXIT, "exit", 6, -5000), (SWITCH, "switch", 10, 80), (DOOR, "door", 3, 10)):
             for xy in self.world.landmarks(kind, votes):
@@ -79,6 +104,8 @@ class Pilot:
                     options.append((r[0] + bonus, name, xy, r[1]))
         for d, size, cell in clusters:
             options.append((d - min(size, 12), "explore", self.world.centre(cell), cell))
+        for d, xy, cell in probes:
+            options.append((d + 150, "probe", xy, cell))
         options = [
             (c + 400 * sum(np.hypot(*(xy - g)) < 48 for g in self.given_up), n, xy, cell) for c, n, xy, cell in options
         ]
@@ -130,7 +157,13 @@ class Pilot:
             aim = self.goal
             if ahead < 64:
                 self._use(kind)
+        if self.goal_kind == "probe" and remaining < 72:
+            aim = self.goal
         error = wrap(np.arctan2(*(aim - xy)[::-1]) - heading)
+        if self.goal_kind == "probe" and remaining < 60 and abs(error) < np.radians(20) and self.t >= self.use_again:
+            self.use_until, self.use_again = self.t + 3, self.t + 20
+            self.world.mark_tried(self.goal)
+            self.path = []
         if kind in (DOOR, LOCKED, EXIT, SWITCH) and ahead < 64:
             self._use(kind)
         if self.t <= self.use_until:
