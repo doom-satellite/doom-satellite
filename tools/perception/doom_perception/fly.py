@@ -1,9 +1,12 @@
 """Fly the pilot in the Linux engine. Pose and perception can each come from engine truth or from the frame alone."""
 
 import argparse
+import ctypes
 import json
 import multiprocessing as mp
+import os
 import pathlib
+import sys
 import time
 
 import numpy as np
@@ -94,6 +97,15 @@ def fly(job):
                 err_p95=round(float(np.percentile(err, 95)), 1), err_max=round(float(err.max()), 1))  # fmt: skip
 
 
+def fix_addresses():
+    """Restart without address randomisation. The stock renderer now and then draws a pixel from outside a texture, so what it
+    draws depends on where memory was mapped, and one pixel can change how a flight ends."""
+    libc, no_randomise = ctypes.CDLL(None), 0x0040000
+    now = libc.personality(ctypes.c_ulong(0xFFFFFFFF))
+    if now != -1 and not now & no_randomise and libc.personality(now | no_randomise) != -1:
+        os.execv(sys.executable, sys.orig_argv)
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--wad", required=True)
@@ -108,6 +120,7 @@ def main():
     p.add_argument("--record", action="store_true")
     p.add_argument("--jobs", type=int, default=4)
     a = p.parse_args()
+    fix_addresses()
     jobs, t = [(a, m, s) for m in a.maps for s in range(a.first_seed, a.first_seed + a.seeds)], time.time()
     with mp.get_context("spawn").Pool(a.jobs, maxtasksperchild=1) as pool:
         for r in pool.imap(fly, jobs):
