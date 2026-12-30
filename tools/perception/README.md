@@ -49,4 +49,7 @@ python -m doom_perception.play --wad $WAD --weights data/net.pt &
 python -m doom_perception.standin --wad $WAD
 ```
 
-`play` releases every key when frames stop arriving. `--watch-only` never sends a key.
+`play` releases every key when no frame arrives for half a second, carries on when they return, and stops after `--give-up` seconds
+(30). `--watch-only` never sends a key.
+
+Tests, which need no WAD or engine build: `python -m unittest discover -s tests -t .`

@@ -1,0 +1,73 @@
+import unittest
+
+import numpy as np
+
+from doom_perception import env, pilot
+from doom_perception.labels import COLUMN_X
+from doom_perception.localize import Localizer
+from doom_perception.world import World
+
+SAFE = {env.UP, env.DOWN, env.LEFT, env.RIGHT, env.STRAFE_L, env.STRAFE_R, env.USE, env.FIRE, env.SHIFT}
+
+
+def view(distance=200.0, objects=()):
+    n = len(COLUMN_X)
+    return dict(
+        wall=np.full(n, distance), block=np.full(n, distance), block_sd=np.full(n, 0.03), block_kind=np.zeros(n, int), objects=list(objects)
+    )
+
+
+class PilotKeys(unittest.TestCase):
+    def fly(self, percept, hud, steps=400):
+        p = pilot.Pilot((0.0, 0.0, 0.0))
+        return [set(p.step((0.0, 0.0, 0.0), percept, hud)) for _ in range(steps)]
+
+    def test_only_game_keys_are_ever_pressed(self):
+        for distance in (20.0, 60.0, 400.0):
+            for keys in self.fly(view(distance), dict(health=100, ammo=50, armor=0)):
+                self.assertLessEqual(keys, SAFE)
+
+    def test_fires_at_an_enemy_ahead_but_not_without_ammo(self):
+        foe = dict(cls=0, depth=200.0, x=159.5, width=40.0)
+        self.assertTrue(any(env.FIRE in k for k in self.fly(view(400.0, [foe]), dict(health=100, ammo=50, armor=0), 30)))
+        self.assertFalse(any(env.FIRE in k for k in self.fly(view(400.0, [foe]), dict(health=100, ammo=0, armor=0), 30)))
+
+
+class Map(unittest.TestCase):
+    def test_wall_ahead_is_an_obstacle_and_the_floor_before_it_is_open(self):
+        w = World(0.0, 0.0)
+        for _ in range(10):
+            w.update((0.0, 0.0, 0.0), np.full(len(COLUMN_X), 200.0), np.zeros(len(COLUMN_X), int))
+        self.assertGreater(w.odds[tuple(w.cell((203.0, 0.0)))], 0.5)
+        self.assertLess(w.odds[tuple(w.cell((100.0, 0.0)))], -0.4)
+
+    def test_a_blurry_distance_puts_no_wall_on_the_map(self):
+        w = World(0.0, 0.0)
+        n = len(COLUMN_X)
+        for _ in range(10):
+            w.update((0.0, 0.0, 0.0), np.full(n, 300.0), np.zeros(n, int), np.full(n, 0.5))
+        self.assertFalse((w.odds > 0.5).any())
+
+
+class Motion(unittest.TestCase):
+    """The filter's copy of the engine's movement rules."""
+
+    def run_keys(self, keys, tics):
+        where = Localizer((0.0, 0.0, 0.0), np.zeros((256, 3), np.uint8))
+        guess = where.bank[0]
+        guess.down = frozenset(keys)
+        return where._tics(guess, (), tics)
+
+    def test_running_and_walking_top_speed(self):
+        for keys, thrust in (({env.UP}, 25), ({env.UP, env.SHIFT}, 50)):
+            _, f = self.run_keys(keys, 200)
+            self.assertAlmostEqual(f["v"][0], thrust * 2048 / 65536 * 0.90625 / (1 - 0.90625), places=2)
+
+    def test_turning_starts_slowly(self):
+        _, slow = self.run_keys({env.LEFT}, 5)
+        _, more = self.run_keys({env.LEFT}, 7)
+        self.assertEqual((slow["h"], more["h"]), (5, 9))
+
+
+if __name__ == "__main__":
+    unittest.main()

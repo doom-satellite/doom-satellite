@@ -36,6 +36,7 @@ def main():
     p.add_argument("--frames-on", default="0.0.0.0:50601")
     p.add_argument("--keys-to", default="127.0.0.1:50602")
     p.add_argument("--watch-only", action="store_true", help="never send a key")
+    p.add_argument("--give-up", type=float, default=30, help="stop after this many seconds without a frame")
     p.add_argument("--log", help="write one JSON line of facts per frame")
     a = p.parse_args()
     see, hud, pal = Perceiver(a.weights, palette(a.wad), a.device), Hud(a.wad), palette(a.wad)
@@ -46,13 +47,16 @@ def main():
     try:
         while True:
             got = frames.newest(0.5)
+            t = time.monotonic()
             if got is None:  # no picture for half a second: let go of everything
                 keys.hold(())
-                if spent:
-                    break
+                if where is not None:
+                    where.released()
+                    if t - heard > a.give_up:
+                        break
                 continue
             seq, frame = got
-            t = time.monotonic()
+            heard = t
             skipped += seq - last - 1 if last is not None else 0
             facts, numbers = see(frame), hud.read(frame)
             if where is None:

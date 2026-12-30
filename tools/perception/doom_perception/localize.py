@@ -140,6 +140,11 @@ class Localizer:
         self.keys.append((self.count, frozenset(keys)))
         self.count += 1
 
+    def released(self):
+        """Every key was let go after the last `sent`, because pictures stopped arriving."""
+        if self.keys:
+            self.keys[-1] = (self.count - 1, frozenset())
+
     # The engine's movement rules --------------------------------------------------------------------------------------
     def _tics(self, g, queue, n, air=False):
         """Run n tics of the engine's player movement, ending in the air or on the ground. Returns displacement and the changed fields."""

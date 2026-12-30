@@ -10,6 +10,7 @@ WHOLE = struct.Struct("<4sIHH")  # magic, sequence, width, height
 KEY = struct.Struct(">4sBB")  # magic, pressed, key code
 PIXELS, PALETTE, LAST = 0, 1, 1
 MAX_DATAGRAM = 1472
+LATE = 30  # a chunk fewer than this many frames old is late; an older one means the sender restarted
 
 
 def address(text):
@@ -37,7 +38,7 @@ class FrameInput:
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4 << 20)
         self.sock.bind(address(bind))
-        self.seq, self.data, self.got = None, None, 0
+        self.seq, self.data, self.got = None, None, set()
 
     def _take(self, d):
         if d[:4] == b"DFRM" and len(d) >= WHOLE.size:
@@ -48,11 +49,16 @@ class FrameInput:
             _, seq, w, h, at, n, kind, _ = CHUNK.unpack_from(d)
             if kind != PIXELS or (w, h) != (320, 200) or n != len(d) - CHUNK.size or at + n > w * h:
                 return None
+            if self.seq is not None and 0 < self.seq - seq < LATE:
+                return None
             if seq != self.seq:
-                self.seq, self.data, self.got = seq, np.zeros(w * h, np.uint8), 0
+                self.seq, self.data, self.got = seq, np.zeros(w * h, np.uint8), set()
+            if at in self.got:
+                return None
             self.data[at : at + n] = np.frombuffer(d, np.uint8, offset=CHUNK.size)
-            self.got += n
-            if self.got == w * h:
+            self.got.add(at)
+            self.missing = (self.missing if len(self.got) > 1 else w * h) - n
+            if self.missing == 0:
                 return seq, self.data.reshape(h, w)
         return None
 
