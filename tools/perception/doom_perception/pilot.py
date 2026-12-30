@@ -1,0 +1,143 @@
+"""Rule-based pilot: explore, fight, use doors, press the exit switch. It sees only perception facts, HUD numbers and a pose estimate."""
+
+import numpy as np
+
+from .env import DOWN, FIRE, LEFT, RIGHT, SHIFT, STRAFE_L, STRAFE_R, UP, USE
+from .labels import COLUMNS
+from .world import CELL, DOOR, EXIT, LOCKED, OFF, SWITCH, World
+
+FIRE_DEG = 5.0
+ENGAGE_UNITS = 900.0
+CENTRE = slice(COLUMNS // 2 - 4, COLUMNS // 2 + 4)
+
+
+def wrap(a):
+    return (a + np.pi) % (2 * np.pi) - np.pi
+
+
+class Pilot:
+    def __init__(self, pose, seed=0, delay_frames=2):
+        self.world = World(*pose[:2])
+        self.rng = np.random.default_rng(seed)
+        self.delay = delay_frames
+        self.t = 0
+        self.goal, self.path, self.goal_kind = None, [], ""
+        self.sent = []  # turn direction of the last few frames, still in flight
+        self.track = []
+        self.unstick = 0
+        self.engaged = 0
+        self.ignore_until = 0
+        self.exit_tries = 0
+        self.given_up = []
+
+    def step(self, pose, percept, hud):
+        """One frame. Returns the set of keys to hold."""
+        self.t += 1
+        self.world.update(pose, percept["block"], percept["block_kind"], percept.get("block_sd"))
+        self.track.append(pose[:2])
+        keys = self._fight(pose, percept, hud)
+        if keys is None:
+            keys = self._travel(pose, percept)
+        turn = (LEFT in keys) - (RIGHT in keys)
+        self.sent = (self.sent + [turn])[-self.delay :]
+        return keys
+
+    def _turn(self, error, fine=False):
+        """Hold a turn key only while the turn already on its way falls short of the target."""
+        pending = sum(self.sent) * np.radians(2.05 if fine else 3.0)
+        left = error - pending
+        if abs(left) < np.radians(1.2 if fine else 3.5):
+            return set()
+        return {LEFT if left > 0 else RIGHT}
+
+    def _fight(self, pose, percept, hud):
+        foes = [o for o in percept["objects"] if o["cls"] < 5 and o["depth"] < ENGAGE_UNITS]
+        if not foes or self.t < self.ignore_until or hud.get("ammo") == 0:
+            self.engaged = max(0, self.engaged - 2)
+            return None
+        self.engaged += 1
+        if self.engaged > 240:  # eight seconds without a result: move on, look again later
+            self.engaged, self.ignore_until = 0, self.t + 150
+            return None
+        foe = min(foes, key=lambda o: o["depth"] * (1 + 0.02 * abs(o["x"] - 159.5)))
+        error = np.arctan((159.5 - foe["x"]) / 160)
+        keys = self._turn(error, fine=True)
+        if abs(error) < max(np.radians(FIRE_DEG), 0.35 * foe["width"] / 160):
+            keys |= {FIRE}
+        if foe["depth"] < 500 and self.t // 25 % 3:
+            keys |= {STRAFE_L if self.t // 25 % 2 else STRAFE_R}
+        return keys
+
+    def _choose(self, pose):
+        clusters, reach, route = self.world.plan(pose)
+        options = []
+        for kind, name, votes, bonus in ((EXIT, "exit", 6, -5000), (SWITCH, "switch", 10, 80), (DOOR, "door", 3, 10)):
+            for xy in self.world.landmarks(kind, votes):
+                r = reach(xy)
+                if r:
+                    options.append((r[0] + bonus, name, xy, r[1]))
+        for d, size, cell in clusters:
+            options.append((d - min(size, 12), "explore", self.world.centre(cell), cell))
+        options = [
+            (c + 400 * sum(np.hypot(*(xy - g)) < 48 for g in self.given_up), n, xy, cell) for c, n, xy, cell in options
+        ]
+        if not options:
+            self.goal, self.path = None, []
+            return
+        if self.goal is not None:  # stay with the current choice unless another is clearly better
+            options = [(c - (25 if np.hypot(*(xy - self.goal)) < 80 else 0), n, xy, cell) for c, n, xy, cell in options]
+        _, self.goal_kind, self.goal, cell = min(options, key=lambda o: o[0])
+        self.path = route(cell)
+
+    def _travel(self, pose, percept):
+        xy, heading = np.array(pose[:2]), pose[2]
+        if self.unstick > 0:
+            self.unstick -= 1
+            return self.unstick_keys
+        if self.t % 10 == 1 or not self.path:
+            self._choose(pose)
+        if len(self.track) > 50 and np.hypot(*(self.track[-1] - np.array(self.track[-45]))) < 12 and self.t % 45 == 0:
+            self.unstick = int(self.rng.integers(8, 20))
+            self.unstick_keys = set(
+                [(DOWN, LEFT), (DOWN, RIGHT), (UP, STRAFE_L), (UP, STRAFE_R), (STRAFE_L, LEFT), (STRAFE_R, RIGHT)][self.rng.integers(6)]
+            )
+            c = self.world.cell(xy + 24 * np.array([np.cos(heading), np.sin(heading)]))
+            self.world.penalty[c[0] - 1 : c[0] + 2, c[1] - 1 : c[1] + 2] += 8
+            if self.goal is not None:
+                self.given_up = (self.given_up + [self.goal])[-12:]
+        if self.goal is None or not self.path:
+            return {LEFT} | ({USE} if self.t % 12 < 4 else set())
+        keys = set()
+        ahead = float(np.median(percept["block"][CENTRE]))
+        kind = np.bincount(percept["block_kind"][CENTRE], minlength=6).argmax()
+        # Follow the path a little way ahead of the player.
+        d = np.hypot(*(np.array(self.path) - xy).T)
+        i = int(d.argmin())
+        while i < len(self.path) - 1 and d[i] < 56:
+            i += 1
+        aim = self.path[i]
+        remaining = np.hypot(*(self.goal - xy))
+        if self.goal_kind in ("exit", "switch", "door") and remaining < 90:
+            aim = self.goal
+            if ahead < 64 and self.t % 10 < 4:
+                keys |= {USE}
+                self.exit_tries += 1
+                if self.exit_tries > 60:
+                    self.given_up, self.exit_tries = (self.given_up + [self.goal])[-12:], 0
+        error = wrap(np.arctan2(*(aim - xy)[::-1]) - heading)
+        if kind in (DOOR, LOCKED, EXIT, SWITCH) and ahead < 80 and self.t % 10 < 4:
+            keys |= {USE}
+        keys |= self._turn(error)
+        if abs(error) < np.radians(35) and (ahead > 30 or abs(error) > np.radians(12)):
+            keys |= {UP}
+            if abs(error) < np.radians(15) and ahead > 200:
+                keys |= {SHIFT}
+        near = percept["block"] / np.cos(OFF)
+        if near[:24].min() < 26 and near[-24:].min() > 40:
+            keys |= {STRAFE_R}
+        elif near[-24:].min() < 26 and near[:24].min() > 40:
+            keys |= {STRAFE_L}
+        return keys
+
+
+__all__ = ["Pilot", "CELL"]

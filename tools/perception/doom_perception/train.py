@@ -1,0 +1,123 @@
+"""Train the perception network on engine-labelled frames."""
+
+import argparse
+import pathlib
+import time
+
+import numpy as np
+import torch
+from torch.nn import functional as F
+
+from .env import palette
+from .labels import CLASSES
+from .net import GRID_H, GRID_W, KINDS, STRIDE, Perception
+
+
+def targets(objects):
+    """Heat map, regression targets and an ignore mask for objects that are barely showing."""
+    b = len(objects)
+    heat = np.zeros((b, len(CLASSES), GRID_H, GRID_W), np.float32)
+    weight = np.ones_like(heat)
+    reg, on = np.zeros((b, 3, GRID_H, GRID_W), np.float32), np.zeros((b, GRID_H, GRID_W), np.float32)
+    yy, xx = np.mgrid[:GRID_H, :GRID_W]
+    for i, row in enumerate(objects):
+        for o in row[row["cls"] >= 0][::-1]:  # far to near, so near objects own shared cells
+            gx, gy = min(int(o["cx"] / STRIDE), GRID_W - 1), min(int(o["cy"] / STRIDE), GRID_H - 1)
+            sx, sy = max(0.7, o["w"] / STRIDE / 6), max(0.7, o["h"] / STRIDE / 6)
+            g = np.exp(-((xx - gx) ** 2) / (2 * sx**2) - (yy - gy) ** 2 / (2 * sy**2))
+            if o["faint"]:
+                weight[i, :, g > 0.3] = 0
+                continue
+            heat[i, o["cls"]] = np.maximum(heat[i, o["cls"]], g)
+            near = g > 0.6
+            weight[i, o["cls"], gy, gx] = 1
+            on[i][near] = 1
+            reg[i, 0][near] = np.log(o["depth"]) - 5.5
+            reg[i, 1][near] = o["cx"] / STRIDE - (xx[near] + 0.5)
+            reg[i, 2][near] = (np.log(o["w"]) - 3) / 2
+    return heat, weight, reg, on
+
+
+def losses(obj, col, heat, weight, reg, on, wall, block, wall_kind, block_kind):
+    n = len(CLASSES)
+    p = obj[:, :n].sigmoid().clamp(1e-4, 1 - 1e-4)
+    pos = (heat > 0.999).float()
+    focal = pos * (1 - p) ** 2 * p.log() + (1 - pos) * (1 - heat) ** 4 * p**2 * (1 - p).log()
+    det = -(focal * weight).sum() / pos.sum().clamp(min=1)
+    r = (F.smooth_l1_loss(obj[:, n:], reg, reduction="none", beta=0.1) * on[:, None]).sum() / on.sum().clamp(min=1)
+    total = det + 2 * r
+    parts = [det, r]
+    for k, (z, kind) in enumerate(((wall, wall_kind), (block, block_kind))):
+        ok = z > 0
+        mu, logs = col[:, 2 * k], col[:, 2 * k + 1].clamp(-5, 2)
+        err = (mu - (z.clamp(min=1).log() - 5.5)).abs()
+        parts.append((err * ok).sum() / ok.sum())
+        total = total + (((err / logs.exp() + logs) * ok).sum() / ok.sum()) + err[ok].mean()
+        ce = F.cross_entropy(col[:, 4 + k * KINDS : 4 + (k + 1) * KINDS], kind.long(), reduction="none")
+        total = total + 0.5 * (ce * ok).sum() / ok.sum()
+    return total, parts
+
+
+class Frames(torch.utils.data.IterableDataset):
+    def __init__(self, files, pal, batch, steps):
+        self.files, self.pal, self.batch, self.steps = files, pal, batch, steps
+
+    def __iter__(self):
+        info = torch.utils.data.get_worker_info()
+        rng = np.random.default_rng(np.random.SeedSequence([torch.initial_seed() % 2**32, info.id]))
+        data = [np.load(f, mmap_mode="r") for f in self.files]
+        for _ in range(self.steps // info.num_workers):
+            r = np.stack([(d := data[rng.integers(len(data))])[rng.integers(len(d))] for _ in range(self.batch)])
+            flip = rng.random(self.batch) < 0.5
+            r["pixels"][flip] = r["pixels"][flip][:, :, ::-1]
+            for f in ("wall", "block", "wall_kind", "block_kind"):
+                r[f][flip] = r[f][flip][:, ::-1]
+            r["objects"]["cx"][flip] = 319 - r["objects"]["cx"][flip]
+            pal = np.repeat(self.pal[None], self.batch, 0) * rng.uniform(0.7, 1.4, (self.batch, 1, 1)) * rng.uniform(0.92, 1.08, (self.batch, 1, 3))
+            hurt = rng.random(self.batch) < 0.12  # the screen flashes red when hit and yellow on pickup
+            tint = np.where(rng.random((self.batch, 1, 1)) < 0.5, [[[1.0, 0, 0]]], [[[0.85, 0.73, 0.27]]])
+            mix = (hurt * rng.uniform(0.1, 0.6, self.batch))[:, None, None]
+            pal = np.clip(pal * (1 - mix) + tint * mix, 0, 1).astype(np.float32)
+            x = pal[np.arange(self.batch)[:, None, None], r["pixels"]].transpose(0, 3, 1, 2)
+            yield [torch.from_numpy(np.ascontiguousarray(a)) for a in (x, *targets(r["objects"]), r["wall"], r["block"], r["wall_kind"], r["block_kind"])]
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--data", type=pathlib.Path, required=True)
+    p.add_argument("--wad", required=True)
+    p.add_argument("--out", required=True)
+    p.add_argument("--steps", type=int, default=8000)
+    p.add_argument("--batch", type=int, default=32)
+    p.add_argument("--lr", type=float, default=3e-3)
+    p.add_argument("--workers", type=int, default=2)
+    p.add_argument("--resume")
+    p.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
+    a = p.parse_args()
+    net = Perception().to(a.device)
+    if a.resume:
+        net.load_state_dict(torch.load(a.resume, map_location=a.device, weights_only=True))
+    opt = torch.optim.AdamW(net.parameters(), a.lr, weight_decay=0.01)
+    sched = torch.optim.lr_scheduler.OneCycleLR(opt, a.lr, total_steps=a.steps + 1, pct_start=0.05 if a.resume else 0.1)
+    pal = palette(a.wad).astype(np.float32) / 255
+    loader = torch.utils.data.DataLoader(Frames(sorted(a.data.glob("*.npy")), pal, a.batch, a.steps), None, num_workers=a.workers, prefetch_factor=4)
+    start, run = time.time(), None
+    for i, b in enumerate(loader):
+        b = [t.to(a.device) for t in b]
+        loss, parts = losses(*net(b[0]), *b[1:])
+        opt.zero_grad()
+        loss.backward()
+        torch.nn.utils.clip_grad_norm_(net.parameters(), 5.0)
+        opt.step()
+        sched.step()
+        v = np.array([loss.item(), *[q.item() for q in parts]])
+        run = v if run is None else 0.98 * run + 0.02 * v
+        if i % 100 == 0:
+            print(f"{i} {time.time() - start:.0f}s loss {run[0]:.3f} det {run[1]:.3f} reg {run[2]:.3f} wall {run[3]:.3f} block {run[4]:.3f}", flush=True)
+        if i % 1000 == 999:
+            torch.save(net.state_dict(), a.out)
+    torch.save(net.state_dict(), a.out)
+
+
+if __name__ == "__main__":
+    main()

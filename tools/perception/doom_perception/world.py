@@ -1,0 +1,116 @@
+"""A grid map built only from what the pilot has seen, and routes across it."""
+
+import numpy as np
+from scipy import ndimage
+from skimage.graph import MCP_Geometric
+
+from .labels import COLUMN_X, FOCAL
+
+CELL, N = 16.0, 512
+OFF = np.arctan((159.5 - COLUMN_X) / FOCAL)
+TAN = (159.5 - COLUMN_X) / FOCAL
+SEE_FREE, SEE_HIT = 900.0, 700.0
+STEPS = np.arange(6.0, SEE_FREE, 8.0)
+DOOR, LOCKED, SWITCH, EXIT = 1, 2, 3, 4
+
+
+class World:
+    def __init__(self, x, y):
+        self.origin = np.array([x, y]) - N * CELL / 2
+        self.odds = np.zeros((N, N), np.float32)  # below zero is open floor, above zero is an obstacle
+        self.kinds = np.zeros((5, N, N), np.float32)
+        self.penalty = np.zeros((N, N), np.float32)
+
+    def cell(self, xy):
+        return np.floor((np.asarray(xy) - self.origin) / CELL).astype(int)
+
+    def centre(self, c):
+        return self.origin + (np.asarray(c) + 0.5) * CELL
+
+    def update(self, pose, block, kind, sd=None):
+        x, y, a = pose
+        z = np.clip(block, 1, None)
+        dirs = np.stack([np.cos(a) - TAN * np.sin(a), np.sin(a) + TAN * np.cos(a)], 1)  # per unit of forward depth
+        sd = np.full(len(z), 0.05) if sd is None else np.clip(sd, 0.02, 1)
+        trust = np.clip(0.12 / sd, 0.1, 1)
+        margin = np.maximum(10, z * sd)
+        depth = STEPS[None]
+        open_ = depth < (z - margin)[:, None]
+        pts = np.array([x, y]) + dirs[:, None] * depth[..., None]
+        self._add(self.odds, pts[open_], np.broadcast_to(-0.35 * trust[:, None], open_.shape)[open_])
+        hit = (z < SEE_HIT) & (block > 0)
+        ends = np.array([x, y]) + dirs[hit] * (z[hit] + 3)[:, None]
+        self._add(self.odds, ends, 0.9 * trust[hit])
+        np.clip(self.odds, -3, 4, self.odds)
+        for k in range(1, 5):
+            m = hit & (kind == k) & (z < 500)
+            if m.any():
+                self._add(self.kinds[k], np.array([x, y]) + dirs[m] * (z[m] + 3)[:, None], trust[m])
+        here = self.cell((x, y))
+        self.odds[here[0] - 1 : here[0] + 2, here[1] - 1 : here[1] + 2] = np.minimum(
+            self.odds[here[0] - 1 : here[0] + 2, here[1] - 1 : here[1] + 2], 0.0
+        )
+        self.odds[tuple(here)] = -3
+
+    def _index(self, pts):
+        c = np.floor((pts - self.origin) / CELL).astype(int)
+        ok = np.all((c >= 0) & (c < N), axis=1)
+        return c[ok, 0] * N + c[ok, 1], ok
+
+    def _add(self, grid, pts, w):
+        i, ok = self._index(pts)
+        grid += np.bincount(i, np.broadcast_to(w, len(ok))[ok], N * N).reshape(N, N).astype(np.float32)
+
+    def costs(self):
+        """Cost of standing in each cell; -1 where the player does not fit or nothing is known."""
+        wall = self.odds > 0.5
+        door = wall & (self.kinds[DOOR] > 1.0) & (self.kinds[DOOR] >= self.kinds[LOCKED])
+        room = ndimage.distance_transform_edt(~(wall & ~door))
+        cost = np.where(self.odds < -0.4, 1.0, -1.0)
+        cost[(cost > 0) & (room < 3.0)] = 4.0
+        cost[(cost > 0) & (room < 1.5)] = -1
+        near_door = ndimage.binary_dilation(door, iterations=2)
+        cost[near_door & (room >= 1.0) & (door | (self.odds < 0.5))] = 6.0
+        return np.where(cost > 0, cost + self.penalty, -1), door
+
+    def plan(self, pose):
+        """Distances to everywhere reachable, the frontier cells, and a function that traces a route."""
+        cost, _ = self.costs()
+        start = self.cell(pose[:2])
+        near = tuple(slice(max(c - 2, 0), c + 3) for c in start)
+        cost[near] = np.where(cost[near] < 0, 8.0, cost[near])
+        # Only the used part of the grid is searched.
+        used = np.argwhere(cost > 0)
+        lo, hi = np.maximum(used.min(0) - 2, 0), np.minimum(used.max(0) + 3, N)
+        sub = cost[lo[0] : hi[0], lo[1] : hi[1]]
+        search = MCP_Geometric(np.where(sub > 0, sub, -1))
+        dist, _ = search.find_costs([tuple(start - lo)])
+        unknown = np.abs(self.odds[lo[0] : hi[0], lo[1] : hi[1]]) < 0.2
+        frontier = np.isfinite(dist) & (sub < 5) & ndimage.binary_dilation(unknown)
+        labels, n = ndimage.label(frontier, np.ones((3, 3)))
+        clusters = []
+        for i, box in enumerate(ndimage.find_objects(labels), 1):
+            cells = np.argwhere(labels[box] == i) + [box[0].start, box[1].start]
+            if len(cells) >= 3:
+                best = cells[np.argmin(dist[cells[:, 0], cells[:, 1]])]
+                clusters.append((float(dist[tuple(best)]), len(cells), best + lo))
+
+        def reach(xy, within=4):
+            """Cheapest reachable cell close to a point, with its cost."""
+            c = self.cell(xy) - lo
+            box = tuple(slice(max(v - within, 0), max(v + within + 1, 0)) for v in c)
+            d = dist[box]
+            if d.size == 0 or not np.isfinite(d).any():
+                return None
+            j = np.unravel_index(np.argmin(np.where(np.isfinite(d), d, np.inf)), d.shape)
+            return float(d[j]), np.array([box[0].start + j[0], box[1].start + j[1]]) + lo
+
+        def route(cell):
+            return [self.centre(np.array(c) + lo) for c in search.traceback(tuple(np.asarray(cell) - lo))]
+
+        return clusters, reach, route
+
+    def landmarks(self, kind, votes):
+        """Centres of map features of one kind that have been seen often enough."""
+        labels, n = ndimage.label((self.kinds[kind] > votes) & (self.odds > 0.3), np.ones((3, 3)))
+        return [self.origin + (np.array(c) + 0.5) * CELL for c in ndimage.center_of_mass(self.kinds[kind], labels, range(1, n + 1))] if n else []
