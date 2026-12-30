@@ -96,6 +96,10 @@ class DoomEnv:
     def new_game(self, map_, skill=3, episode=1):
         self._lib.env_new_game(skill, episode, map_)
 
+    def shuffle_textures(self, seed):
+        """Give walls and floors random textures; 0 restores the real ones."""
+        self._lib.env_shuffle_textures(seed)
+
     def bounds(self):
         b = (C.c_float * 4)()
         self._lib.env_bounds(b)

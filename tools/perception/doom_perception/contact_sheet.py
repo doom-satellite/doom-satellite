@@ -43,7 +43,7 @@ def main():
         im = Image.new("RGB", (5 * 324, 10 * 172))
         for i in range(50):
             s = shards[rng.integers(len(shards))]
-            im.paste(draw(s[rng.integers(len(s))], pal), ((i % 5) * 324, (i // 5) * 172))
+            im.paste(draw(s[rng.integers(int((s["map"] > 0).sum()))], pal), ((i % 5) * 324, (i // 5) * 172))
         im.save(f"{a.out}{sheet}.png")
 
 

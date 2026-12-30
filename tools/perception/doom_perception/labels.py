@@ -34,6 +34,8 @@ RECORD = np.dtype(
         ("map", "i4"),
         ("pose", "f4", 3),
         ("damage", "i4"),
+        ("real_look", "?"),  # false when textures are shuffled or from another game: only distances can be learned
+        ("real_things", "?"),  # false when the sprites are not DOOM's
     ]
 )
 

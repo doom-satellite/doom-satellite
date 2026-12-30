@@ -13,14 +13,16 @@ MOVES = [(), (), (E.UP,), (E.UP, E.SHIFT), (E.DOWN,), (E.LEFT,), (E.RIGHT,), (E.
 
 
 def collect(job):
-    wad, out, maps, frames, seed = job
+    wad, out, maps, frames, seed, shuffle, foreign = job
     rng = np.random.default_rng(seed)
-    env = E.DoomEnv(wad, 1, int(maps[0]), 4)
+    env = E.DoomEnv(wad, maps[0] // 10, maps[0] % 10, 4)
     data = np.lib.format.open_memmap(out, "w+", RECORD, (frames,))
     n = 0
     while n < frames:
         env.hold(())
-        env.new_game(int(rng.choice(maps)), int(rng.integers(1, 5)))
+        level = int(rng.choice(maps))
+        env.new_game(level % 10, int(rng.integers(1, 5)), level // 10)
+        env.shuffle_textures(int(rng.integers(1, 2**31)) if shuffle else 0)
         for _ in range(45):  # past the screen wipe and weapon raise
             state = env.step(labels=False)
         box, corners = env.bounds(), env.vertices()
@@ -43,6 +45,7 @@ def collect(job):
                 if state.dead or not state.in_level or state.menu:
                     break
                 data[n] = record(env, state)
+                data[n]["real_look"], data[n]["real_things"] = not (shuffle or foreign), not foreign
                 n += 1
                 if n == frames:
                     return out
@@ -55,14 +58,17 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--wad", required=True)
     p.add_argument("--out", type=pathlib.Path, required=True, help="output directory")
-    p.add_argument("--maps", type=int, nargs="+", default=[2, 3, 4, 5, 6, 7, 8, 9])
+    p.add_argument("--maps", type=int, nargs="+", default=[12, 13, 14, 15, 16, 17, 18, 19], help="episode and map, such as 12 for E1M2")
     p.add_argument("--frames", type=int, default=120000)
     p.add_argument("--shards", type=int, default=8)
     p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--jobs", type=int, default=8)
+    p.add_argument("--shuffle", action="store_true", help="random wall and floor textures")
+    p.add_argument("--foreign", action="store_true", help="not DOOM's own art: keep only the distances")
     a = p.parse_args()
     a.out.mkdir(parents=True, exist_ok=True)
-    jobs = [(a.wad, a.out / f"shard{i:02d}.npy", a.maps, a.frames // a.shards, a.seed * 1000 + i) for i in range(a.shards)]
-    with mp.get_context("spawn").Pool(a.shards, maxtasksperchild=1) as pool:
+    jobs = [(a.wad, a.out / f"shard{i:02d}.npy", a.maps, a.frames // a.shards, a.seed * 1000 + i, a.shuffle, a.foreign) for i in range(a.shards)]
+    with mp.get_context("spawn").Pool(a.jobs, maxtasksperchild=1) as pool:
         for f in pool.imap_unordered(collect, jobs):
             print("wrote", f)
 

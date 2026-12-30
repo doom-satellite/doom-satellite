@@ -26,6 +26,8 @@ ROWS = np.array([44, 52, 60, 66, 72, 78, 84, 90, 96, 102, 108])
 UP_ROW = (84.0 - ROWS)[:, None]
 TICS_PER_FRAME = 35 / 30
 LOG_WRONG_STEP = -5.0
+LOG_SURE = 2.0  # how far ahead the best heading must be before its picture goes on the map
+SQUARE_SPREAD = np.radians(1.5)  # how well a wall's direction can be read from one picture
 LOG_OFF_BEAT = -10.0  # the engine keeps 35 tics a second, so its count never strays a whole tic from the frame clock
 LOG_LATE = (np.log(0.7), np.log(0.3))
 LOG_BUMP_NEAR, LOG_BUMP_FAR = -3.5, -7.0
@@ -253,9 +255,10 @@ class Localizer:
         if self.map:
             top = self.bank[0]  # a wrong turn step shows up as walls that sit askew, so keep both neighbours in play
             askew = [replace(top, h=top.h + k, score=top.score + LOG_WRONG_STEP) for k in (-1, 1)]
-            self.bank = self._prune([self._match_walls(g, z, sd) for g in self.bank + askew])
-            if self.frame % 2 == 0:
-                g = self.bank[0]
+            slant = self._wall_directions(z)
+            self.bank = self._prune([self._match_walls(self._square_up(g, slant), z, sd) for g in self.bank + askew])
+            g = self.bank[0]
+            if self.frame % 2 == 0 and all(o.h == g.h or o.score < -LOG_SURE for o in self.bank):
                 self.map.add(g.p, self.a0 + g.h * TURN, z, sd)
         close = z < 90
         g = self.bank[0]
@@ -296,6 +299,26 @@ class Localizer:
         penalty = (LOG_BUMP_NEAR if near else LOG_BUMP_FAR) - 0.5 * gap @ np.linalg.solve(S, gap)
         out.append(Guess(p=g.p + d, P=P, score=score - cost + penalty, **dict(fields, v=d / n * FRICTION)))
         return out
+
+    @staticmethod
+    def _wall_directions(z, half=4):
+        """Direction of the straight walls in view, in the player's frame, from runs of columns that form a line."""
+        x, y = z, z * WallMap.TANGENT
+        i = np.arange(half, len(z) - half, 2)[:, None] + np.arange(-half, half + 1)
+        px, py = x[i] - x[i].mean(1, keepdims=True), y[i] - y[i].mean(1, keepdims=True)
+        xx, yy, xy = (px * px).mean(1), (py * py).mean(1), (px * py).mean(1)
+        angle = 0.5 * np.arctan2(2 * xy, xx - yy)
+        spread = np.sqrt(((xx - yy) / 2) ** 2 + xy**2)
+        thin, long_ = (xx + yy) / 2 - spread, (xx + yy) / 2 + spread
+        return angle[(thin < 0.003 * long_) & (x[i].max(1) < 1000)]
+
+    def _square_up(self, g, slant):
+        """DOOM levels are mostly drawn on right angles, so walls in view should run along the map's axes."""
+        if len(slant) == 0:
+            return g
+        off = (slant + self.a0 + g.h * TURN + np.pi / 4) % (np.pi / 2) - np.pi / 4
+        fit = np.log(0.35 + 0.65 * np.exp(-0.5 * (off / SQUARE_SPREAD) ** 2))
+        return replace(g, score=g.score + fit.sum() / 9)
 
     def _match_walls(self, g, z, sd):
         """Slide the guess so the visible walls lie on the walls already mapped."""

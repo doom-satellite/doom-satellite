@@ -110,6 +110,12 @@ class World:
 
         return clusters, reach, route
 
+    def unseen_near(self, xy, radius=6):
+        """Is there still unknown ground around this point, such as behind a closed door?"""
+        c = self.cell(xy)
+        area = np.abs(self.odds[c[0] - radius : c[0] + radius + 1, c[1] - radius : c[1] + radius + 1]) < 0.2
+        return area.mean() > 0.2
+
     def landmarks(self, kind, votes):
         """Centres of map features of one kind that have been seen often enough."""
         labels, n = ndimage.label((self.kinds[kind] > votes) & (self.odds > 0.3), np.ones((3, 3)))

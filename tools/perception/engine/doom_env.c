@@ -30,6 +30,7 @@ extern void (*colfunc)(void);
 extern void (*basecolfunc)(void);
 extern void (*fuzzcolfunc)(void);
 extern int firstspritelump;
+extern int numtextures, numflats, *texturetranslation, *flattranslation;
 
 enum LineKind { WALL = 0, DOOR = 1, LOCKED_DOOR = 2, SWITCH = 3, EXIT_SWITCH = 4, LEDGE = 5 };
 
@@ -232,6 +233,16 @@ void env_state(State* s) {
 }
 
 void env_new_game(int skill, int episode, int map) { G_DeferedInitNew(skill, episode, map); }
+
+// Swap every full-height wall texture and every floor for a random other one, so the network cannot lean on familiar levels.
+void env_shuffle_textures(unsigned seed) {
+    int full[2048], n = 0;
+    srand(seed);
+    for (int i = 1; i < numtextures && n < 2048; i++)
+        if (textureheight[i] == 128 * FRACUNIT) full[n++] = i;
+    for (int i = 1; i < numtextures; i++) texturetranslation[i] = seed && n ? full[rand() % n] : i;
+    for (int i = 0; i < numflats; i++) flattranslation[i] = seed && i != skyflatnum ? rand() % numflats : i;
+}
 
 void env_bounds(float* box) {
     box[0] = box[1] = 1e9f; box[2] = box[3] = -1e9f;

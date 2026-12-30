@@ -28,6 +28,7 @@ class Pilot:
         self.engaged = 0
         self.ignore_until = 0
         self.exit_tries = 0
+        self.use_until, self.use_again = -1, 0  # pressing Use on an opening door closes it, so press once and wait
         self.given_up = []
 
     def step(self, pose, percept, hud):
@@ -74,7 +75,7 @@ class Pilot:
         for kind, name, votes, bonus in ((EXIT, "exit", 6, -5000), (SWITCH, "switch", 10, 80), (DOOR, "door", 3, 10)):
             for xy in self.world.landmarks(kind, votes):
                 r = reach(xy)
-                if r:
+                if r and (kind != DOOR or self.world.unseen_near(xy)):
                     options.append((r[0] + bonus, name, xy, r[1]))
         for d, size, cell in clusters:
             options.append((d - min(size, 12), "explore", self.world.centre(cell), cell))
@@ -88,6 +89,14 @@ class Pilot:
             options = [(c - (25 if np.hypot(*(xy - self.goal)) < 80 else 0), n, xy, cell) for c, n, xy, cell in options]
         _, self.goal_kind, self.goal, cell = min(options, key=lambda o: o[0])
         self.path = route(cell)
+
+    def _use(self, kind):
+        if self.t < self.use_again:
+            return
+        self.use_until, self.use_again = self.t + 3, self.t + (80 if kind in (DOOR, LOCKED) else 25)
+        self.exit_tries += 1
+        if self.exit_tries > 6 and self.goal is not None:
+            self.given_up, self.exit_tries = (self.given_up + [self.goal])[-12:], 0
 
     def _travel(self, pose, percept):
         xy, heading = np.array(pose[:2]), pose[2]
@@ -106,7 +115,7 @@ class Pilot:
             if self.goal is not None:
                 self.given_up = (self.given_up + [self.goal])[-12:]
         if self.goal is None or not self.path:
-            return {LEFT} | ({USE} if self.t % 12 < 4 else set())
+            return {LEFT}
         keys = set()
         ahead = float(np.median(percept["block"][CENTRE]))
         kind = np.bincount(percept["block_kind"][CENTRE], minlength=6).argmax()
@@ -119,15 +128,16 @@ class Pilot:
         remaining = np.hypot(*(self.goal - xy))
         if self.goal_kind in ("exit", "switch", "door") and remaining < 90:
             aim = self.goal
-            if ahead < 64 and self.t % 10 < 4:
-                keys |= {USE}
-                self.exit_tries += 1
-                if self.exit_tries > 60:
-                    self.given_up, self.exit_tries = (self.given_up + [self.goal])[-12:], 0
+            if ahead < 64:
+                self._use(kind)
         error = wrap(np.arctan2(*(aim - xy)[::-1]) - heading)
-        if kind in (DOOR, LOCKED, EXIT, SWITCH) and ahead < 80 and self.t % 10 < 4:
+        if kind in (DOOR, LOCKED, EXIT, SWITCH) and ahead < 64:
+            self._use(kind)
+        if self.t <= self.use_until:
             keys |= {USE}
         keys |= self._turn(error)
+        if kind in (DOOR, LOCKED) and ahead < 64 and abs(error) < np.radians(30):
+            return keys  # stand still and let the door open
         if abs(error) < np.radians(35) and (ahead > 30 or abs(error) > np.radians(12)):
             keys |= {UP}
             if abs(error) < np.radians(15) and ahead > 200:

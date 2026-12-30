@@ -38,11 +38,14 @@ def targets(objects):
     return heat, weight, reg, on
 
 
-def losses(obj, col, heat, weight, reg, on, wall, block, wall_kind, block_kind):
+def losses(obj, col, heat, weight, reg, on, wall, block, wall_kind, block_kind, real_look, real_things):
     n = len(CLASSES)
     p = obj[:, :n].sigmoid().clamp(1e-4, 1 - 1e-4)
     pos = (heat > 0.999).float()
     focal = pos * (1 - p) ** 2 * p.log() + (1 - pos) * (1 - heat) ** 4 * p**2 * (1 - p).log()
+    weight = weight * real_things[:, None, None, None]
+    on = on * real_things[:, None, None]
+    pos = pos * real_things[:, None, None, None]
     det = -(focal * weight).sum() / pos.sum().clamp(min=1)
     r = (F.smooth_l1_loss(obj[:, n:], reg, reduction="none", beta=0.1) * on[:, None]).sum() / on.sum().clamp(min=1)
     total = det + 2 * r
@@ -53,8 +56,9 @@ def losses(obj, col, heat, weight, reg, on, wall, block, wall_kind, block_kind):
         err = (mu - (z.clamp(min=1).log() - 5.5)).abs()
         parts.append((err * ok).sum() / ok.sum())
         total = total + (((err / logs.exp() + logs) * ok).sum() / ok.sum()) + err[ok].mean()
+        rare = torch.where(kind == 0, 1.0, 4.0) * ok * real_look[:, None]
         ce = F.cross_entropy(col[:, 4 + k * KINDS : 4 + (k + 1) * KINDS], kind.long(), reduction="none")
-        total = total + 0.5 * (ce * ok).sum() / ok.sum()
+        total = total + 0.5 * (ce * rare).sum() / rare.sum().clamp(min=1)
     return total, parts
 
 
@@ -66,6 +70,7 @@ class Frames(torch.utils.data.IterableDataset):
         info = torch.utils.data.get_worker_info()
         rng = np.random.default_rng(np.random.SeedSequence([torch.initial_seed() % 2**32, info.id]))
         data = [np.load(f, mmap_mode="r") for f in self.files]
+        data = [d[: int(np.argmin(d["map"])) if (d["map"] == 0).any() else len(d)] for d in data]  # a shard may have stopped early
         for _ in range(self.steps // info.num_workers):
             r = np.stack([(d := data[rng.integers(len(data))])[rng.integers(len(d))] for _ in range(self.batch)])
             flip = rng.random(self.batch) < 0.5
@@ -79,7 +84,7 @@ class Frames(torch.utils.data.IterableDataset):
             mix = (hurt * rng.uniform(0.1, 0.6, self.batch))[:, None, None]
             pal = np.clip(pal * (1 - mix) + tint * mix, 0, 1).astype(np.float32)
             x = pal[np.arange(self.batch)[:, None, None], r["pixels"]].transpose(0, 3, 1, 2)
-            yield [torch.from_numpy(np.ascontiguousarray(a)) for a in (x, *targets(r["objects"]), r["wall"], r["block"], r["wall_kind"], r["block_kind"])]
+            yield [torch.from_numpy(np.ascontiguousarray(a)) for a in (x, *targets(r["objects"]), r["wall"], r["block"], r["wall_kind"], r["block_kind"], r["real_look"], r["real_things"])]
 
 
 def main():
@@ -100,7 +105,7 @@ def main():
     opt = torch.optim.AdamW(net.parameters(), a.lr, weight_decay=0.01)
     sched = torch.optim.lr_scheduler.OneCycleLR(opt, a.lr, total_steps=a.steps + 1, pct_start=0.05 if a.resume else 0.1)
     pal = palette(a.wad).astype(np.float32) / 255
-    loader = torch.utils.data.DataLoader(Frames(sorted(a.data.glob("*.npy")), pal, a.batch, a.steps), None, num_workers=a.workers, prefetch_factor=4)
+    loader = torch.utils.data.DataLoader(Frames(sorted(a.data.rglob("*.npy")), pal, a.batch, a.steps), None, num_workers=a.workers, prefetch_factor=4)
     start, run = time.time(), None
     for i, b in enumerate(loader):
         b = [t.to(a.device) for t in b]
