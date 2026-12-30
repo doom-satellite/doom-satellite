@@ -13,7 +13,7 @@ MOVES = [(), (), (E.UP,), (E.UP, E.SHIFT), (E.DOWN,), (E.LEFT,), (E.RIGHT,), (E.
 
 
 def collect(job):
-    wad, out, maps, frames, seed, shuffle, foreign = job
+    wad, out, maps, frames, seed, shuffle, foreign, facing = job
     rng = np.random.default_rng(seed)
     env = E.DoomEnv(wad, maps[0] // 10, maps[0] % 10, 4)
     data = np.lib.format.open_memmap(out, "w+", RECORD, (frames,))
@@ -25,13 +25,21 @@ def collect(job):
         env.shuffle_textures(int(rng.integers(1, 2**31)) if shuffle else 0)
         for _ in range(45):  # past the screen wipe and weapon raise
             state = env.step(labels=False)
-        box, corners = env.bounds(), env.vertices()
+        box, corners, fixtures = env.bounds(), env.vertices(), env.fixtures()
+        kinds = np.unique(fixtures[:, 0])
         for _ in range(200):
-            if rng.random() < 0.75:  # favour detailed areas over large empty yards
+            angle = rng.uniform(0, 2 * np.pi)
+            if facing and len(fixtures):  # each kind equally often, from touching distance to across a room
+                same = fixtures[fixtures[:, 0] == rng.choice(kinds)]
+                _, fx, fy, nx, ny = same[rng.integers(len(same))]
+                out_, along = np.exp(rng.uniform(np.log(24), np.log(600))), rng.normal(0, 0.4)
+                x, y = fx + out_ * (nx - along * ny), fy + out_ * (ny + along * nx)
+                angle = np.arctan2(fy - y, fx - x) + rng.normal(0, 0.35)
+            elif rng.random() < 0.75:  # favour detailed areas over large empty yards
                 x, y = corners[rng.integers(len(corners))] + rng.normal(0, 120, 2)
             else:
                 x, y = rng.uniform(box[0], box[2]), rng.uniform(box[1], box[3])
-            if not env.teleport(x, y, rng.uniform(0, 2 * np.pi)):
+            if not env.teleport(x, y, angle % (2 * np.pi)):
                 continue
             env.set_player(int(rng.integers(20, 200)), int(rng.integers(0, 200)), int(rng.choice([1, 1, 1, 2, 2, 3])))
             for _ in range(2):
@@ -65,9 +73,10 @@ def main():
     p.add_argument("--jobs", type=int, default=8)
     p.add_argument("--shuffle", action="store_true", help="random wall and floor textures")
     p.add_argument("--foreign", action="store_true", help="not DOOM's own art: keep only the distances")
+    p.add_argument("--facing", action="store_true", help="only spots looking at a door or switch, which random spots rarely do")
     a = p.parse_args()
     a.out.mkdir(parents=True, exist_ok=True)
-    jobs = [(a.wad, a.out / f"shard{i:02d}.npy", a.maps, a.frames // a.shards, a.seed * 1000 + i, a.shuffle, a.foreign) for i in range(a.shards)]
+    jobs = [(a.wad, a.out / f"shard{i:02d}.npy", a.maps, a.frames // a.shards, a.seed * 1000 + i, a.shuffle, a.foreign, a.facing) for i in range(a.shards)]
     with mp.get_context("spawn").Pool(a.jobs, maxtasksperchild=1) as pool:
         for f in pool.imap_unordered(collect, jobs):
             print("wrote", f)

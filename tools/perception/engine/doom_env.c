@@ -1,5 +1,6 @@
 // Linux host for the stock DOOM engine: steps it on a virtual clock and exports each frame with its true labels.
 // The engine is not modified; labels come from the renderer's own tables after each frame.
+#include <math.h>
 #include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -73,7 +74,9 @@ int DG_GetKey(int* pressed, unsigned char* code) {
     return 1;
 }
 
-static int line_kind(const line_t* line, int remote_door) {
+extern char** textures;  // r_data.c: every texture starts with its 8-character name
+
+static int line_purpose(const line_t* line, int remote_door) {
     switch (line->special) {
         case 11: case 51: return EXIT_SWITCH;
         case 26: case 27: case 28: case 32: case 33: case 34: case 99: case 133: case 134: case 135: case 136: case 137:
@@ -85,6 +88,26 @@ static int line_kind(const line_t* line, int remote_door) {
         case 123: case 127: case 131: case 132: case 138: case 139: case 140: return SWITCH;
         default: return remote_door ? DOOR : WALL;
     }
+}
+
+static int drawn_as(const line_t* line, const char* word) {
+    const side_t* side = &sides[line->sidenum[0]];
+    const int faces[] = {side->toptexture, side->midtexture, side->bottomtexture};
+    for (int i = 0; i < 3; i++) {
+        char name[9] = {0};
+        if (faces[i] <= 0) continue;
+        memcpy(name, textures[faces[i]], 8);
+        if (strstr(name, word)) return 1;
+    }
+    return 0;
+}
+
+// Secret doors and lifts that work by pushing the wall look like any other wall, so a picture cannot tell them apart.
+static int line_kind(const line_t* line, int remote_door) {
+    const int kind = line_purpose(line, remote_door);
+    if ((kind == DOOR || kind == LOCKED_DOOR) && !drawn_as(line, "DOOR")) return WALL;
+    if ((kind == SWITCH || kind == EXIT_SWITCH) && !drawn_as(line, "SW1") && !drawn_as(line, "SW2")) return WALL;
+    return kind;
 }
 
 static void label_walls(void) {
@@ -259,6 +282,16 @@ void env_bounds(float* box) {
 
 int env_vertex_count(void) { return numvertexes; }
 void env_vertex(int i, float* xy) { xy[0] = vertexes[i].x / 65536.f; xy[1] = vertexes[i].y / 65536.f; }
+
+int env_line_count(void) { return numlines; }
+// Kind of a wall segment, its middle and the unit vector pointing out of its front, where a player can use it.
+int env_line(int i, float* out) {
+    const line_t* l = &lines[i];
+    const float dx = l->dx / 65536.f, dy = l->dy / 65536.f, n = sqrtf(dx * dx + dy * dy);
+    out[0] = l->v1->x / 65536.f + dx / 2; out[1] = l->v1->y / 65536.f + dy / 2;
+    out[2] = n > 0 ? dy / n : 0; out[3] = n > 0 ? -dx / n : 0;
+    return line_kind(l, 0);
+}
 
 // Move the player for data collection. Returns 0 when the spot is outside the level or does not fit the player.
 int env_teleport(float x, float y, float angle) {

@@ -38,7 +38,7 @@ def targets(objects):
     return heat, weight, reg, on
 
 
-def losses(obj, col, heat, weight, reg, on, wall, block, wall_kind, block_kind, real_look, real_things):
+def losses(obj, col, compass, heat, weight, reg, on, wall, block, wall_kind, block_kind, real_look, real_things, angle):
     n = len(CLASSES)
     p = obj[:, :n].sigmoid().clamp(1e-4, 1 - 1e-4)
     pos = (heat > 0.999).float()
@@ -55,10 +55,19 @@ def losses(obj, col, heat, weight, reg, on, wall, block, wall_kind, block_kind, 
         mu, logs = col[:, 2 * k], col[:, 2 * k + 1].clamp(-5, 2)
         err = (mu - (z.clamp(min=1).log() - 5.5)).abs()
         parts.append((err * ok).sum() / ok.sum())
+        # Along one wall, neighbouring columns must change by the right amount: that is what gives the wall's direction.
+        rise = z.clamp(min=1).log().diff(dim=1)
+        same = ok[:, 1:] & ok[:, :-1] & (rise.abs() < 0.1)
+        total = total + 8 * ((mu.diff(dim=1) - rise).abs() * same).sum() / same.sum().clamp(min=1)
         total = total + (((err / logs.exp() + logs) * ok).sum() / ok.sum()) + err[ok].mean()
         rare = torch.where(kind == 0, 1.0, 4.0) * ok * real_look[:, None]
         ce = F.cross_entropy(col[:, 4 + k * KINDS : 4 + (k + 1) * KINDS], kind.long(), reduction="none")
         total = total + 0.5 * (ce * rare).sum() / rare.sum().clamp(min=1)
+    want = torch.stack([(4 * angle).cos(), (4 * angle).sin()], 1)
+    miss = (compass[:, :2] - want).norm(dim=1)
+    logs = compass[:, 2].clamp(-5, 2)
+    total = total + (miss / logs.exp() + logs).mean() + miss.mean()
+    parts.append(miss.mean() / 4)
     return total, parts
 
 
@@ -77,6 +86,7 @@ class Frames(torch.utils.data.IterableDataset):
             r["pixels"][flip] = r["pixels"][flip][:, :, ::-1]
             for f in ("wall", "block", "wall_kind", "block_kind"):
                 r[f][flip] = r[f][flip][:, ::-1]
+            angle = r["pose"][:, 2] * np.where(flip, -1, 1)
             r["objects"]["cx"][flip] = 319 - r["objects"]["cx"][flip]
             pal = np.repeat(self.pal[None], self.batch, 0) * rng.uniform(0.7, 1.4, (self.batch, 1, 1)) * rng.uniform(0.92, 1.08, (self.batch, 1, 3))
             hurt = rng.random(self.batch) < 0.12  # the screen flashes red when hit and yellow on pickup
@@ -84,7 +94,7 @@ class Frames(torch.utils.data.IterableDataset):
             mix = (hurt * rng.uniform(0.1, 0.6, self.batch))[:, None, None]
             pal = np.clip(pal * (1 - mix) + tint * mix, 0, 1).astype(np.float32)
             x = pal[np.arange(self.batch)[:, None, None], r["pixels"]].transpose(0, 3, 1, 2)
-            yield [torch.from_numpy(np.ascontiguousarray(a)) for a in (x, *targets(r["objects"]), r["wall"], r["block"], r["wall_kind"], r["block_kind"], r["real_look"], r["real_things"])]
+            yield [torch.from_numpy(np.ascontiguousarray(a)) for a in (x, *targets(r["objects"]), r["wall"], r["block"], r["wall_kind"], r["block_kind"], r["real_look"], r["real_things"], angle.astype(np.float32))]
 
 
 def main():
@@ -101,7 +111,7 @@ def main():
     a = p.parse_args()
     net = Perception().to(a.device)
     if a.resume:
-        net.load_state_dict(torch.load(a.resume, map_location=a.device, weights_only=True))
+        net.load_state_dict(torch.load(a.resume, map_location=a.device, weights_only=True), strict=False)
     opt = torch.optim.AdamW(net.parameters(), a.lr, weight_decay=0.01)
     sched = torch.optim.lr_scheduler.OneCycleLR(opt, a.lr, total_steps=a.steps + 1, pct_start=0.05 if a.resume else 0.1)
     pal = palette(a.wad).astype(np.float32) / 255
@@ -118,7 +128,7 @@ def main():
         v = np.array([loss.item(), *[q.item() for q in parts]])
         run = v if run is None else 0.98 * run + 0.02 * v
         if i % 100 == 0:
-            print(f"{i} {time.time() - start:.0f}s loss {run[0]:.3f} det {run[1]:.3f} reg {run[2]:.3f} wall {run[3]:.3f} block {run[4]:.3f}", flush=True)
+            print(f"{i} {time.time() - start:.0f}s loss {run[0]:.3f} det {run[1]:.3f} reg {run[2]:.3f} wall {run[3]:.3f} block {run[4]:.3f} compass {np.degrees(run[5]):.2f}", flush=True)
         if i % 1000 == 999:
             torch.save(net.state_dict(), a.out)
     torch.save(net.state_dict(), a.out)

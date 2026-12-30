@@ -115,6 +115,15 @@ class DoomEnv:
             out.append(tuple(v))
         return np.array(out)
 
+    def fixtures(self):
+        """Doors and switches: kind, middle x and y, and the direction they face."""
+        v, out = (C.c_float * 4)(), []
+        for i in range(self._lib.env_line_count()):
+            kind = self._lib.env_line(i, v)
+            if kind:
+                out.append((kind, *v))
+        return np.array(out).reshape(-1, 5)
+
     def teleport(self, x, y, angle):
         return bool(self._lib.env_teleport(x, y, angle))
 

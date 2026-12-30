@@ -15,13 +15,16 @@ def score(frames, see, threshold=0.4, near=800.0, batch=32):
     enemy = np.zeros(3, int)  # found, missed, false
     items = np.zeros(3, int)
     clean_false = clean = 0
-    z_err, walls, blocks, right_type = [], [], [], []
+    z_err, walls, blocks, right_type, turned = [], [], [], [], []
     kinds = np.zeros((len(WALL_KINDS), 3), int)
     for i in range(0, len(frames), batch):
         chunk = frames[i : i + batch]
         x = see.pal[torch.from_numpy(np.array(chunk["pixels"])).long().to(see.device)].permute(0, 3, 1, 2)
         with torch.inference_mode():
-            facts = decode(*see.net(x), threshold)
+            obj, col, compass = see.net(x)
+        facts = decode(obj, col, threshold)
+        read = np.arctan2(*compass[:, :2].cpu().numpy().T[::-1]) / 4
+        turned.append(np.abs((read - chunk["pose"][:, 2] + np.pi / 4) % (np.pi / 2) - np.pi / 4))
         for r, f in zip(chunk, facts):
             true = r["objects"][r["objects"]["cls"] >= 0]
             for tally, group in ((enemy, range(5)), (items, range(5, len(CLASSES)))):
@@ -52,9 +55,10 @@ def score(frames, see, threshold=0.4, near=800.0, batch=32):
             for k in range(len(WALL_KINDS)):
                 t, p = r["block_kind"] == k, f["block_kind"] == k
                 kinds[k] += (t & p).sum(), (t & ~p).sum(), (~t & p).sum()
-    walls, blocks = np.concatenate(walls), np.concatenate(blocks)
+    walls, blocks, turned = np.concatenate(walls), np.concatenate(blocks), np.degrees(np.concatenate(turned))
     return {
         "frames": len(frames),
+        "compass error in degrees, median": float(np.median(turned)), "compass error, p90": float(np.percentile(turned, 90)),
         "enemies found": enemy[0] / max(enemy[:2].sum(), 1), "enemies in view": int(enemy[:2].sum()),
         "frames with a false enemy": clean_false / max(clean, 1), "enemy type right": float(np.mean(right_type)),
         "enemy distance error, median": float(np.median(z_err)),

@@ -1,4 +1,4 @@
-"""The perception network: one 320x168 frame in, wall distances per screen column and a list of objects out."""
+"""The perception network: one 320x168 frame in; wall distances per screen column, a list of objects and a compass out."""
 
 import numpy as np
 import torch
@@ -47,6 +47,8 @@ class Perception(nn.Module):
             nn.Conv1d(192, 192, 5, padding=4, dilation=2, groups=4), nn.ReLU(True),
             nn.Conv1d(192, 4 + 2 * KINDS, 1),
         )  # fmt: skip
+        # Heading relative to the level's right-angled walls, as a direction four times as fast, and how sure it is.
+        self.compass = nn.Sequential(nn.Conv1d(192, 16, 1), nn.ReLU(True), nn.Flatten(), nn.Linear(16 * COLUMNS, 64), nn.ReLU(True), nn.Linear(64, 3))
         nn.init.constant_(self.objects[-1].bias[: len(CLASSES)], -5.0)
 
     def forward(self, x):
@@ -55,7 +57,8 @@ class Perception(nn.Module):
         c = self.down2(b)
         b = self.fuse1(b + F.interpolate(self.up1(c), size=b.shape[-2:], mode="nearest"))
         a = a + F.interpolate(self.up0(b), size=a.shape[-2:], mode="nearest")
-        return self.objects(a), self.columns(self.squash(a).flatten(1, 2))
+        features = self.columns[:-1](self.squash(a).flatten(1, 2))
+        return self.objects(a), self.columns[-1](features), self.compass(features)
 
 
 class Perceiver:
@@ -72,8 +75,11 @@ class Perceiver:
     def __call__(self, indexed, threshold=0.4):
         """`indexed` is the native palette-index frame (at least 168 x 320)."""
         x = self.pal[torch.as_tensor(np.array(indexed[:168]), device=self.device).long()].permute(2, 0, 1)[None]
-        obj, col = self.net(x)
-        return decode(obj, col, threshold)[0]
+        obj, col, compass = self.net(x)
+        out = decode(obj, col, threshold)[0]
+        c, s, logs = compass[0].tolist()
+        out["square"], out["square_sd"] = float(np.arctan2(s, c)) / 4, float(np.exp(np.clip(logs, -5, 2))) / 4  # radians, modulo 90 degrees
+        return out
 
 
 def decode(obj, col, threshold=0.4):

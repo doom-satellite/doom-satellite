@@ -25,20 +25,28 @@ COLS = np.arange(4, 317, 4)
 TAN = (159.5 - COLS) / FOCAL
 ROWS = np.array([44, 52, 60, 66, 72, 78, 84, 90, 96, 102, 108])
 UP_ROW = (84.0 - ROWS)[:, None]
-LOG_WRONG_STEP = -5.0
+LOG_WRONG_STEP = -12.0
 LOG_SURE = 2.0  # how far ahead the best heading must be before its picture goes on the map
-SQUARE_SPREAD = np.radians(1.5)  # how well a wall's direction can be read from one picture
-LOG_LATE = (np.log(0.7), np.log(0.3))
-LOG_BUMP_NEAR, LOG_BUMP_FAR = -3.5, -7.0
+LOG_LATE = (np.log(0.7), np.log(0.3))  # a key change takes effect on the next frame, or one later
+LOG_BUMP_NEAR, LOG_BUMP_FAR = -6.0, -12.0
 LOG_THROUGH_WALL = -8.0
-MAP_SHARE = 300.0
+MAP_SHARE = 100.0
 LOOK_BACK = 3  # frames between comparisons with remembered pictures
 LOG_STRANGE = 30.0  # a remembered picture that fits worse than this says nothing: something in the scene changed
 LOG_FREED = -3.0  # undoing an earlier bump that never happened
-LOG_SLIDE_HIT, LOG_SLIDE_CLEAR = -0.7, -6.0
+LOG_SLIDE_HIT, LOG_SLIDE_CLEAR, LOG_SLIDE_FAR = -0.7, -6.0, -5.0
+SHARE = 4.0
+COMPASS_FLOOR = np.radians(0.5)
+COMPASS_SHARE = 2.0  # successive readings share errors
+FINE = 0.2  # motions closer than this share a score
+LOG_LEAVE_WALL = -4.0  # still pushing into the wall we were rubbing, yet passing through
 PLAYER_HALF_WIDTH = 16.0
 RISE = 2.0  # eye height change per frame: walking bob and stairs
 NOISE_FREE, NOISE_BUMP = 0.15, 5.0  # map units per frame
+TIMING = 0.45  # tics of doubt about when a key press or release took effect
+NOISE_SPEED = 1e-6  # the keys fix the speed exactly unless something was hit
+LOG_FALL, LOG_FALLING, LOG_LAND = -4.0, -0.3, -1.4  # stepping off a ledge, still in the air, back on the ground
+FALL_SPEED = 4.0  # slower than this, falls are not worth considering
 
 
 def rotation(a):
@@ -103,6 +111,9 @@ class Guess:
     queue: tuple = ()  # key events it has received but not read
     turning: int = 0  # tics the turn key has been down
     free: np.ndarray = field(default_factory=lambda: np.zeros(2))  # speed from the keys alone, as if nothing had ever been hit
+    walls: tuple = ()  # walls being rubbed, as (map axis, direction)
+    push: np.ndarray = field(default_factory=lambda: np.zeros(2))  # thrust on the last tic
+    air: bool = False  # off the ground: the engine applies neither thrust nor friction
     score: float = 0.0
 
 
@@ -130,8 +141,8 @@ class Localizer:
         self.count += 1
 
     # The engine's movement rules --------------------------------------------------------------------------------------
-    def _tics(self, g, queue, n):
-        """Run n tics of the engine's player movement. Returns displacement and the changed fields."""
+    def _tics(self, g, queue, n, air=False):
+        """Run n tics of the engine's player movement, ending in the air or on the ground. Returns displacement and the changed fields."""
         moved, v, free, h, age, down, queue = np.zeros(2), g.v, g.free, g.h, g.turning, set(g.down), list(queue)
         for _ in range(n):
             while queue:  # each tic reads key events up to and including one release
@@ -146,11 +157,12 @@ class Localizer:
             h += ((LEFT in down) - (RIGHT in down)) * (1 if age < SLOW_TURN_TICS else 4 if run else 2)
             a = self.a0 + h * TURN
             c, s = np.cos(a), np.sin(a)
-            push = np.array([forward * c - left * s, forward * s + left * c])
-            v, free = v + push, (free + push) * FRICTION
+            push = np.array([forward * c - left * s, forward * s + left * c]) * (not g.air)
+            f = 1.0 if air else FRICTION
+            v, free = v + push, (free + push) * f
             moved = moved + v
-            v = v * FRICTION
-        return moved, dict(v=v, free=free, h=h, turning=age, down=frozenset(down), queue=tuple(queue))
+            v = v * f
+        return moved, dict(push=push, air=air, v=v, free=free, h=h, turning=age, down=frozenset(down), queue=tuple(queue))
 
     def _expand(self, g, frames=1):
         """Everything the engine might have done since the last picture, with how likely each is."""
@@ -165,8 +177,11 @@ class Localizer:
             else:
                 seen[queue] = [i, lp]
         for queue, (i, lp) in seen.items():
-            moved, fields = self._tics(g, queue, frames)
-            yield moved, frames, dict(fields, used=i), lp
+            for air, prior in ((False, LOG_LAND), (True, LOG_FALLING)) if g.air else ((False, 0.0), (True, LOG_FALL)):
+                moved, fields = self._tics(g, queue, frames, air)
+                if air and not g.air and np.hypot(*moved) < FALL_SPEED:
+                    continue
+                yield moved, frames, dict(fields, used=i), lp + prior
 
     # Picture against previous picture -----------------------------------------------------------------------------------
     @staticmethod
@@ -188,7 +203,7 @@ class Localizer:
         prior = np.diag([1e6, 1e6, 1 / RISE**2] if hold else [1 / slack**2, 1 / slack**2, 1 / RISE**2])
         start = np.array([*move, 0.0])
         m, scale = start.copy(), 10.0
-        k = 1 / (4 * scale**2)  # neighbouring pixels share errors
+        k = 1 / (SHARE * scale**2)  # neighbouring pixels share errors
         for _ in range(3 if hold else 4):
             zr, lr = np.maximum(fz + m[0], 8), fl + m[1]
             x = 159.5 - FOCAL * lr / zr
@@ -237,25 +252,32 @@ class Localizer:
         for g in self.bank + freed:
             R = rotation(self.a0 + g.h * TURN)
             for moved, n, fields, lp in self._expand(g, frames):
+                held = tuple((a, d) for a, d in g.walls if moved[a] * d > 0)
+                if held:  # rubbing is exact too: nothing into the wall, everything along it
+                    keep = np.ones(2)
+                    keep[[a for a, _ in held]] = 0
+                    self._slide(new, fits, g, R, img, depth, moved, keep, fields, g.score + lp, held)
+                    lp += LOG_LEAVE_WALL
                 h, local = fields["h"], R.T @ moved
                 key = (h - g.h, *np.round(local / 3).astype(int))
                 if key not in fits:
-                    fits[key] = *self._align(img, depth, self.prev, (h - g.h) * TURN, local), self._align(img, depth, self.prev, (h - g.h) * TURN, local, hold=True)[2]
-                m, H, cost, first = fits[key]
+                    fits[key] = self._align(img, depth, self.prev, (h - g.h) * TURN, local)
+                m, H, cost = fits[key]
+                first = self._exact(fits, img, depth, h - g.h, local)
                 score = g.score + lp
                 hit = self._touches(solid, g.p, moved)
                 new += self._fuse(g, R, moved, n, fields, score + (LOG_THROUGH_WALL if hit else 0), score, m, H, cost, first, near or hit)
-                if np.abs(moved).max() < 0.5 or not (near or hit):
+                if fields["air"] or np.abs(moved).max() < 0.5:
                     continue
                 for keep in (np.array([1.0, 0.0]), np.array([0.0, 1.0])):  # most walls run along the map axes: one direction stops
-                    slid = moved * keep
-                    key = (h - g.h, "slide", *np.round(R.T @ slid).astype(int))
-                    if key not in fits:
-                        fits[key] = self._align(img, depth, self.prev, (h - g.h) * TURN, R.T @ slid, hold=True)[2]
-                    lost = np.abs(moved * (1 - keep)).max()
-                    prior = LOG_SLIDE_HIT if hit and not self._touches(solid, g.p, slid) else LOG_SLIDE_CLEAR
-                    P = g.P + np.diag([0.3**2 + 0.1 * lost**2 * (1 - keep[0]), 0.3**2 + 0.1 * lost**2 * (1 - keep[1]), 0.05, 0.05])
-                    new.append(Guess(p=g.p + slid, P=P, score=score + prior - fits[key], **dict(fields, v=fields["v"] * keep)))
+                    axis = int(keep[0])
+                    wall = (axis, float(np.sign(moved[axis])))
+                    if wall in held or abs(moved[axis]) < 0.1:
+                        continue
+                    prior = LOG_SLIDE_HIT if hit and not self._touches(solid, g.p, moved * keep) else LOG_SLIDE_CLEAR if near or hit else LOG_SLIDE_FAR
+                    self._slide(new, fits, g, R, img, depth, moved, keep, fields, score + prior, (wall,))
+                    if held:  # into a corner
+                        self._slide(new, fits, g, R, img, depth, moved, np.zeros(2), fields, score + prior - LOG_LEAVE_WALL, (*held, wall))
         self.bank = self._prune(new)
         top = self.bank[0]  # a wrong turn step shows up as a view that sits askew, so keep both neighbours in play
         askew = [replace(top, h=top.h + k, score=top.score + LOG_WRONG_STEP) for k in (-1, 1)]
@@ -264,8 +286,10 @@ class Localizer:
                 self.bank = self._prune([self._revisit(g, place, img, depth) for g in self.bank + askew])
                 askew = []
         if self.map:
-            slant = self._wall_directions(z)
-            self.bank = self._prune([self._match_walls(self._square_up(g, slant), z, sd) for g in self.bank + askew])
+            if "square" in percept:
+                self.bank = [self._compass(g, percept["square"], percept["square_sd"]) for g in self.bank]
+                askew = [self._compass(g, percept["square"], percept["square_sd"]) for g in askew]
+            self.bank = self._prune([self._match_walls(g, z, sd) for g in self.bank + askew])
             g = self.bank[0]
             if self.frame % 2 == 0 and all(o.h == g.h or o.score < -LOG_SURE for o in self.bank):
                 self.map.add(g.p, self.a0 + g.h * TURN, z, sd)
@@ -280,6 +304,29 @@ class Localizer:
         self.solid.append(g.p + np.stack([z, z * WallMap.TANGENT], 1)[close] @ rotation(self.a0 + g.h * TURN).T)
         self._remember(img)
         return self.pose
+
+    def _exact(self, fits, img, depth, turn, local):
+        """Mismatch of one exact motion. Guesses often differ by only a tic of thrust, so they must not share a score."""
+        key = (turn, "exact", *np.round(local / FINE).astype(int))
+        if key not in fits:
+            fits[key] = self._align(img, depth, self.prev, turn * TURN, local, hold=True)[2]
+        return fits[key]
+
+    @staticmethod
+    def _timing(g, fields):
+        """Starting or stopping one tic early or late moves the player for good, by one tic at full speed."""
+        slip = TIMING * (fields["push"] - g.push) / (1 - FRICTION)
+        return np.outer(slip, slip)
+
+    def _slide(self, new, fits, g, R, img, depth, moved, keep, fields, score, walls):
+        """Add the outcome where walls along the map axes stopped part of the move."""
+        slid = moved * keep
+        cost = self._exact(fits, img, depth, fields["h"] - g.h, R.T @ slid)
+        fresh = 1.0 if set(walls) - set(g.walls) else 0.0  # the move that meets the wall may cover part of the gap first
+        lost = fresh * (moved * (1 - keep)) ** 2
+        P = g.P + np.diag([*(0.05**2 + 0.1 * lost), 1e-3, 1e-3])
+        P[:2, :2] += self._timing(g, fields) * np.outer(keep, keep)
+        new.append(replace(g, p=g.p + slid, P=P, score=score - cost, **dict(fields, v=fields["v"] * keep, walls=walls)))
 
     def _familiar(self, g):
         """Remembered pictures taken near here, looking the same way: the oldest, which has drifted least, and the nearest."""
@@ -341,10 +388,13 @@ class Localizer:
     @staticmethod
     def _fuse(g, R, moved, n, fields, free_score, score, m, H, cost, first, near):
         """Two outcomes: the player moved exactly as the rules say, or something got in the way and the picture has to tell."""
-        f = FRICTION**n
+        f = 1.0 if fields["air"] else FRICTION**n
         F = np.block([[np.eye(2), n * np.eye(2)], [np.zeros((2, 2)), f * np.eye(2)]])
-        P = F @ g.P @ F.T + np.diag([NOISE_FREE**2] * 2 + [1e-3] * 2)
+        P = F @ g.P @ F.T + np.diag([NOISE_FREE**2] * 2 + [NOISE_SPEED] * 2)
+        P[:2, :2] += Localizer._timing(g, fields)
         out = [Guess(p=g.p + moved, P=P, score=free_score - first, **fields)]
+        if fields["air"]:
+            return out
         # Prior for a bump: anywhere between standing still and the full step.
         S = np.outer(moved, moved) * 0.35 + NOISE_BUMP**2 * np.eye(2)
         info = R @ H @ R.T
@@ -352,32 +402,17 @@ class Localizer:
         d = cov @ (info @ (R @ m) + np.linalg.solve(S, 0.7 * moved))
         P = g.P.copy()
         P[:2, 2:] = P[2:, :2] = 0
-        P[:2, :2] += cov
+        P[:2, :2] += cov + Localizer._timing(g, fields)
         P[2:, 2:] = cov * (f / n) ** 2 + 0.5 * np.eye(2)
         gap = d - 0.7 * moved
         penalty = (LOG_BUMP_NEAR if near else LOG_BUMP_FAR) - 0.5 * gap @ np.linalg.solve(S, gap)
         out.append(Guess(p=g.p + d, P=P, score=score - cost + penalty, **dict(fields, v=d / n * FRICTION)))
         return out
 
-    @staticmethod
-    def _wall_directions(z, half=4):
-        """Direction of the straight walls in view, in the player's frame, from runs of columns that form a line."""
-        x, y = z, z * WallMap.TANGENT
-        i = np.arange(half, len(z) - half, 2)[:, None] + np.arange(-half, half + 1)
-        px, py = x[i] - x[i].mean(1, keepdims=True), y[i] - y[i].mean(1, keepdims=True)
-        xx, yy, xy = (px * px).mean(1), (py * py).mean(1), (px * py).mean(1)
-        angle = 0.5 * np.arctan2(2 * xy, xx - yy)
-        spread = np.sqrt(((xx - yy) / 2) ** 2 + xy**2)
-        thin, long_ = (xx + yy) / 2 - spread, (xx + yy) / 2 + spread
-        return angle[(thin < 0.003 * long_) & (x[i].max(1) < 1000)]
-
-    def _square_up(self, g, slant):
-        """DOOM levels are mostly drawn on right angles, so walls in view should run along the map's axes."""
-        if len(slant) == 0:
-            return g
-        off = (slant + self.a0 + g.h * TURN + np.pi / 4) % (np.pi / 2) - np.pi / 4
-        fit = np.log(0.35 + 0.65 * np.exp(-0.5 * (off / SQUARE_SPREAD) ** 2))
-        return replace(g, score=g.score + fit.sum() / 9)
+    def _compass(self, g, square, sd):
+        """Weigh a guess by the heading the network reads off the picture, which is known only up to a right angle."""
+        off = (g.h * TURN + self.a0 - square + np.pi / 4) % (np.pi / 2) - np.pi / 4
+        return replace(g, score=g.score - min(abs(off) / max(sd, COMPASS_FLOOR), 4.0) / COMPASS_SHARE)
 
     def _match_walls(self, g, z, sd):
         """Slide the guess so the visible walls lie on the walls already mapped."""
@@ -418,7 +453,7 @@ class Localizer:
         for g in new:
             if g.score < new[0].score - 12 or len(kept) == self.beam:
                 break
-            if all((g.h, g.turning, g.down, g.queue) != (k.h, k.turning, k.down, k.queue) or np.hypot(*(g.p - k.p)) > 1.5 or np.hypot(*(g.v - k.v)) > 1.0 for k in kept):
+            if all((g.h, g.turning, g.down, g.queue, g.air, g.walls) != (k.h, k.turning, k.down, k.queue, k.air, k.walls) or np.hypot(*(g.p - k.p)) > 1.5 or np.hypot(*(g.v - k.v)) > 1.0 for k in kept):
                 kept.append(g)
         top = kept[0].score
         return [replace(g, score=g.score - top) for g in kept]
