@@ -146,7 +146,7 @@ class Localizer:
             v = v * FRICTION
         return moved, dict(v=v, h=h, turning=age, down=frozenset(down), queue=tuple(queue))
 
-    def _expand(self, g):
+    def _expand(self, g, frames=1):
         """Everything the engine might have done since the last picture, with how likely each is."""
         newest, states, seen = self.count - 1, dict(self.keys), {}
         for late, lp in enumerate(LOG_LATE):
@@ -159,9 +159,10 @@ class Localizer:
             else:
                 seen[queue] = [i, lp]
         for queue, (i, lp) in seen.items():
-            for n in (1, 2):
+            expected = frames * TICS_PER_FRAME
+            for n in {int(expected), int(np.ceil(expected))}:
                 moved, fields = self._tics(g, queue, n)
-                now = g.clock[0] + n - TICS_PER_FRAME
+                now = g.clock[0] + n - expected
                 clock = (now, min(now, g.clock[1]), max(now, g.clock[2]))
                 on_beat = 0.0 if clock[2] - clock[1] < 1.0 - 1e-6 else LOG_OFF_BEAT * (clock[2] - clock[1])
                 yield moved, n, dict(fields, used=i, clock=clock), lp + on_beat
@@ -212,8 +213,8 @@ class Localizer:
                 break
         return m, H, float(cost), float(first)
 
-    def update(self, frame, percept):
-        """Use the newest picture. Returns the pose estimate for the moment it was drawn."""
+    def update(self, frame, percept, frames=1):
+        """Use the newest picture, `frames` after the last one. Returns the pose estimate for the moment it was drawn."""
         img = ndimage.uniform_filter(self.lum[frame[:168]], 3)
         depth = np.interp(COLS, COLUMN_X, np.clip(percept["wall"], 8, 4000)).astype(np.float32)
         # Obstacles, not whatever is at eye height, go on the map: eye height changes on every stair.
@@ -231,7 +232,7 @@ class Localizer:
         solid = solid[np.abs(solid - self.bank[0].p).max(1) < 60]
         for g in self.bank:
             R = rotation(self.a0 + g.h * TURN)
-            for moved, n, fields, lp in self._expand(g):
+            for moved, n, fields, lp in self._expand(g, frames):
                 h, local = fields["h"], R.T @ moved
                 key = (h - g.h, *np.round(local / 3).astype(int))
                 if key not in fits:
@@ -273,7 +274,7 @@ class Localizer:
             return False
         after = np.abs(solid - p - moved).max(1)
         before = np.abs(solid - p).max(1)
-        return int(((after < PLAYER_HALF_WIDTH - 1.0) & (after < before - 0.3)).sum()) >= 2
+        return int(((after < PLAYER_HALF_WIDTH - 3.0) & (after < before - 0.3)).sum()) >= 2
 
     def _remember(self, img):
         self.prev = img

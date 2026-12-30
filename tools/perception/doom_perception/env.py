@@ -83,6 +83,9 @@ class DoomEnv:
         self._lib.env_state(C.byref(self._state))
         return self._state
 
+    def press(self, pressed, code):
+        self._lib.env_key(int(pressed), int(code))
+
     def hold(self, keys):
         """Press and release keys so that exactly `keys` are down."""
         for pressed, k in key_events(self._held, keys):
