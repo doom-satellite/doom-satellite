@@ -12,6 +12,8 @@ TAN = (159.5 - COLUMN_X) / FOCAL
 SEE_FREE, SEE_HIT = 900.0, 700.0
 STEPS = np.arange(6.0, SEE_FREE, 8.0)
 DOOR, LOCKED, SWITCH, EXIT = 1, 2, 3, 4
+BLUR = 40.0  # map units
+BACK = 60.0
 MIN_SHARE = 0.25  # share of the looks at a wall that must call it a door or switch before it counts as one
 
 
@@ -26,6 +28,7 @@ class World:
         self.t = 0
         self.visited = np.zeros((N, N), bool)
         self.tried = np.zeros((N, N), bool)  # walls where Use has been pressed
+        self.shut = np.zeros((N, N), bool)  # supposed doors that never opened
 
     def cell(self, xy):
         return np.floor((np.asarray(xy) - self.origin) / CELL).astype(int)
@@ -45,7 +48,7 @@ class World:
         open_ = depth < (z - margin)[:, None]
         pts = np.array([x, y]) + dirs[:, None] * depth[..., None]
         self._add(self.odds, pts[open_], np.broadcast_to(-0.35 * trust[:, None], open_.shape)[open_])
-        hit = (z < SEE_HIT) & (block > 0)
+        hit = (z < SEE_HIT) & (block > 0) & (z * sd < BLUR)  # a wall drawn in the wrong place hides what is really there
         ends = np.array([x, y]) + dirs[hit] * (z[hit] + 3)[:, None]
         self._add(self.odds, ends, 0.9 * trust[hit])
         np.clip(self.odds, -3, 4, self.odds)
@@ -98,13 +101,15 @@ class World:
     def costs(self):
         """Cost of standing in each cell; -1 where the player does not fit or nothing is known."""
         wall = self.odds > 0.5
-        door = wall & self._is((DOOR, LOCKED), 1.0) & (~self.tried | ndimage.binary_dilation(self.visited, iterations=2))
+        door = wall & self._is((DOOR, LOCKED), 1.0) & (~self.shut | ndimage.binary_dilation(self.visited, iterations=2))
         room = ndimage.distance_transform_edt(~(wall & ~door))
         cost = np.where(self.odds < -0.4, 1.0, -1.0)
         cost[(cost > 0) & (room < 3.0)] = 4.0
         cost[(cost > 0) & (room < 1.5)] = -1
         near_door = ndimage.binary_dilation(door, iterations=2)
         cost[near_door & (room >= 1.0) & (door | (self.odds < 0.5))] = 6.0
+        passed = self._is((DOOR, LOCKED), 1.0) & ndimage.binary_dilation(self.visited)
+        cost[(cost > 0) & passed] += BACK  # search this room before going back through its door
         return np.where(cost > 0, cost + self.penalty, -1), door
 
     def plan(self, pose):
@@ -157,20 +162,17 @@ class World:
 
         return clusters, probes, reach, route
 
-    def mark_tried(self, xy, radius=3):
+    def mark(self, grid, xy, radius=1):
         c = self.cell(xy)
-        self.tried[c[0] - radius : c[0] + radius + 1, c[1] - radius : c[1] + radius + 1] = True
+        grid[c[0] - radius : c[0] + radius + 1, c[1] - radius : c[1] + radius + 1] = True
 
-    def unseen_near(self, xy, radius=6):
-        """Is there still unknown ground around this point, such as behind a closed door?"""
+    def been(self, xy):
+        """Has the player stood here, such as in this doorway?"""
         c = self.cell(xy)
-        area = np.abs(self.odds[c[0] - radius : c[0] + radius + 1, c[1] - radius : c[1] + radius + 1]) < 0.2
-        return area.mean() > 0.2
+        return self.visited[c[0] - 1 : c[0] + 2, c[1] - 1 : c[1] + 2].any()
 
-    def landmarks(self, kinds, votes, untried=False):
+    def landmarks(self, kinds, votes, dropped):
         """Centres of map features that have been seen often enough. The network mixes up similar kinds, so they are counted together."""
-        spots = self._is(kinds, votes) & (self.odds > 0.3)
-        if untried:
-            spots &= ~self.tried
+        spots = self._is(kinds, votes) & (self.odds > 0.3) & ~dropped
         labels, n = ndimage.label(spots, np.ones((3, 3)))
         return [self.centre(np.array(c)) for c in ndimage.center_of_mass(self.kinds[list(kinds)].sum(0), labels, range(1, n + 1))] if n else []

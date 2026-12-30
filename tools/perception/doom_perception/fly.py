@@ -99,6 +99,7 @@ def main():
     p.add_argument("--wad", required=True)
     p.add_argument("--maps", type=int, nargs="+", default=[1])
     p.add_argument("--seeds", type=int, default=5)
+    p.add_argument("--first-seed", type=int, default=0)
     p.add_argument("--skill", type=int, default=3)
     p.add_argument("--seconds", type=float, default=180)
     p.add_argument("--weights", help="use the network; without it perception is engine truth")
@@ -107,7 +108,7 @@ def main():
     p.add_argument("--record", action="store_true")
     p.add_argument("--jobs", type=int, default=4)
     a = p.parse_args()
-    jobs, t = [(a, m, s) for m in a.maps for s in range(a.seeds)], time.time()
+    jobs, t = [(a, m, s) for m in a.maps for s in range(a.first_seed, a.first_seed + a.seeds)], time.time()
     with mp.get_context("spawn").Pool(a.jobs, maxtasksperchild=1) as pool:
         for r in pool.imap(fly, jobs):
             print(json.dumps(r), flush=True)
