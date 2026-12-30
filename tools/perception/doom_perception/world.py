@@ -12,6 +12,7 @@ TAN = (159.5 - COLUMN_X) / FOCAL
 SEE_FREE, SEE_HIT = 900.0, 700.0
 STEPS = np.arange(6.0, SEE_FREE, 8.0)
 DOOR, LOCKED, SWITCH, EXIT = 1, 2, 3, 4
+MIN_SHARE = 0.25  # share of the looks at a wall that must call it a door or switch before it counts as one
 
 
 class World:
@@ -19,6 +20,7 @@ class World:
         self.origin = np.array([x, y]) - N * CELL / 2
         self.odds = np.zeros((N, N), np.float32)  # below zero is open floor, above zero is an obstacle
         self.kinds = np.zeros((5, N, N), np.float32)
+        self.looks = np.zeros((N, N), np.float32)
         self.penalty = np.zeros((N, N), np.float32)
         self.felt = {}  # cells the player has bumped into: times touched, and when to stop believing it
         self.t = 0
@@ -47,6 +49,8 @@ class World:
         ends = np.array([x, y]) + dirs[hit] * (z[hit] + 3)[:, None]
         self._add(self.odds, ends, 0.9 * trust[hit])
         np.clip(self.odds, -3, 4, self.odds)
+        m = hit & (z < 500)
+        self._add(self.looks, np.array([x, y]) + dirs[m] * (z[m] + 3)[:, None], trust[m])
         for k in range(1, 5):
             m = hit & (kind == k) & (z < 500)
             if m.any():
@@ -87,10 +91,14 @@ class World:
         i, ok = self._index(pts)
         grid += np.bincount(i, np.broadcast_to(w, len(ok))[ok], N * N).reshape(N, N).astype(np.float32)
 
+    def _is(self, kinds, votes):
+        n = self.kinds[list(kinds)].sum(0)
+        return (n > votes) & (n > MIN_SHARE * self.looks)
+
     def costs(self):
         """Cost of standing in each cell; -1 where the player does not fit or nothing is known."""
         wall = self.odds > 0.5
-        door = wall & (self.kinds[DOOR] > 1.0) & (self.kinds[DOOR] >= self.kinds[LOCKED])
+        door = wall & self._is((DOOR, LOCKED), 1.0) & (~self.tried | ndimage.binary_dilation(self.visited, iterations=2))
         room = ndimage.distance_transform_edt(~(wall & ~door))
         cost = np.where(self.odds < -0.4, 1.0, -1.0)
         cost[(cost > 0) & (room < 3.0)] = 4.0
@@ -159,7 +167,10 @@ class World:
         area = np.abs(self.odds[c[0] - radius : c[0] + radius + 1, c[1] - radius : c[1] + radius + 1]) < 0.2
         return area.mean() > 0.2
 
-    def landmarks(self, kind, votes):
-        """Centres of map features of one kind that have been seen often enough."""
-        labels, n = ndimage.label((self.kinds[kind] > votes) & (self.odds > 0.3), np.ones((3, 3)))
-        return [self.origin + (np.array(c) + 0.5) * CELL for c in ndimage.center_of_mass(self.kinds[kind], labels, range(1, n + 1))] if n else []
+    def landmarks(self, kinds, votes, untried=False):
+        """Centres of map features that have been seen often enough. The network mixes up similar kinds, so they are counted together."""
+        spots = self._is(kinds, votes) & (self.odds > 0.3)
+        if untried:
+            spots &= ~self.tried
+        labels, n = ndimage.label(spots, np.ones((3, 3)))
+        return [self.centre(np.array(c)) for c in ndimage.center_of_mass(self.kinds[list(kinds)].sum(0), labels, range(1, n + 1))] if n else []

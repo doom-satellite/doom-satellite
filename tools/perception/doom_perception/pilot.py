@@ -27,7 +27,8 @@ class Pilot:
         self.unstick = 0
         self.engaged = 0
         self.ignore_until = 0
-        self.exit_tries = 0
+        self.door_tries = 0
+        self.presses, self.at_switch, self.at_door = 0, 0, 0
         self.use_until, self.use_again = -1, 0  # pressing Use on an opening door closes it, so press once and wait
         self.given_up = []
 
@@ -97,10 +98,10 @@ class Pilot:
     def _choose(self, pose):
         clusters, probes, reach, route = self.world.plan(pose)
         options = []
-        for kind, name, votes, bonus in ((EXIT, "exit", 6, -5000), (SWITCH, "switch", 10, 80), (DOOR, "door", 3, 10)):
-            for xy in self.world.landmarks(kind, votes):
+        for kinds, name, votes, bonus in (((EXIT, SWITCH), "switch", 6, -50), ((DOOR, LOCKED), "door", 3, 10)):
+            for xy in self.world.landmarks(kinds, votes, untried=True):
                 r = reach(xy)
-                if r and (kind != DOOR or self.world.unseen_near(xy)):
+                if r and (name == "switch" or self.world.unseen_near(xy)):
                     options.append((r[0] + bonus, name, xy, r[1]))
         for d, size, cell in clusters:
             options.append((d - min(size, 12), "explore", self.world.centre(cell), cell))
@@ -121,9 +122,9 @@ class Pilot:
         if self.t < self.use_again:
             return
         self.use_until, self.use_again = self.t + 3, self.t + (80 if kind in (DOOR, LOCKED) else 25)
-        self.exit_tries += 1
-        if self.exit_tries > 6 and self.goal is not None:
-            self.given_up, self.exit_tries = (self.given_up + [self.goal])[-12:], 0
+        self.door_tries += 1
+        if self.door_tries > 6 and self.goal is not None:
+            self.given_up, self.door_tries = (self.given_up + [self.goal])[-12:], 0
 
     def _travel(self, pose, percept):
         xy, heading = np.array(pose[:2]), pose[2]
@@ -153,18 +154,31 @@ class Pilot:
             i += 1
         aim = self.path[i]
         remaining = np.hypot(*(self.goal - xy))
-        if self.goal_kind in ("exit", "switch", "door") and remaining < 90:
+        if self.goal_kind in ("switch", "door") and remaining < 90:
             aim = self.goal
-            if ahead < 64:
-                self._use(kind)
+            if self.goal_kind == "door":
+                if ahead < 64:
+                    self._use(kind)
+                self.at_door += 1
+                if self.at_door > 240:  # eight seconds and still shut: only a wall, or locked
+                    self.world.mark_tried(self.goal, radius=2)
+                    self.path, self.at_door = [], 0
         if self.goal_kind == "probe" and remaining < 72:
             aim = self.goal
         error = wrap(np.arctan2(*(aim - xy)[::-1]) - heading)
+        if self.goal_kind == "switch" and remaining < 120:  # press a few times, then accept that it was only a wall
+            self.at_switch += 1
+            if ahead < 64 and abs(error) < np.radians(15) and self.t >= self.use_again:
+                self.use_until, self.use_again = self.t + 3, self.t + 15
+                self.presses += 1
+            if self.presses >= 3 or self.at_switch > 150:
+                self.world.mark_tried(self.goal, radius=2)
+                self.path, self.presses, self.at_switch = [], 0, 0
         if self.goal_kind == "probe" and remaining < 60 and abs(error) < np.radians(20) and self.t >= self.use_again:
             self.use_until, self.use_again = self.t + 3, self.t + 20
             self.world.mark_tried(self.goal)
             self.path = []
-        if kind in (DOOR, LOCKED, EXIT, SWITCH) and ahead < 64:
+        if kind in (DOOR, LOCKED) and ahead < 64:
             self._use(kind)
         if self.t <= self.use_until:
             keys |= {USE}
