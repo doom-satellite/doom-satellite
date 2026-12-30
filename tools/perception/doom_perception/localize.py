@@ -1,13 +1,13 @@
 """Where the player is, from the keys we sent and the pictures we got back.
 
-The engine moves the player by exact rules, so the only things unknown each frame are small: whether it ran one or two tics, whether
+The engine moves the player by exact rules, one tic per picture, so the only things unknown each frame are small: whether
 the newest key change had arrived, and whether the player bumped into something. A small bank of Kalman filters carries the likely
 answers. Each new picture is lined up against the previous one to weigh and correct them.
 Turns come in whole steps of 1.76 degrees, so the heading of the right filter is exact.
 """
 
 from collections import deque
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 from scipy import ndimage
@@ -24,14 +24,13 @@ COLS = np.arange(4, 317, 4)
 TAN = (159.5 - COLS) / FOCAL
 ROWS = np.array([44, 52, 60, 66, 72, 78, 84, 90, 96, 102, 108])
 UP_ROW = (84.0 - ROWS)[:, None]
-TICS_PER_FRAME = 35 / 30
 LOG_WRONG_STEP = -5.0
 LOG_SURE = 2.0  # how far ahead the best heading must be before its picture goes on the map
 SQUARE_SPREAD = np.radians(1.5)  # how well a wall's direction can be read from one picture
-LOG_OFF_BEAT = -10.0  # the engine keeps 35 tics a second, so its count never strays a whole tic from the frame clock
 LOG_LATE = (np.log(0.7), np.log(0.3))
 LOG_BUMP_NEAR, LOG_BUMP_FAR = -3.5, -7.0
 LOG_THROUGH_WALL = -8.0
+LOG_FREED = -3.0  # undoing an earlier bump that never happened
 LOG_SLIDE_HIT, LOG_SLIDE_CLEAR = -0.7, -6.0
 PLAYER_HALF_WIDTH = 16.0
 NOISE_FREE, NOISE_BUMP = 0.15, 5.0  # map units per frame
@@ -98,7 +97,7 @@ class Guess:
     down: frozenset = frozenset()  # keys the engine considers down
     queue: tuple = ()  # key events it has received but not read
     turning: int = 0  # tics the turn key has been down
-    clock: tuple = (0.0, 0.0, 0.0)  # tics run minus tics expected: now, lowest, highest
+    free: np.ndarray = field(default_factory=lambda: np.zeros(2))  # speed from the keys alone, as if nothing had ever been hit
     score: float = 0.0
 
 
@@ -127,7 +126,7 @@ class Localizer:
     # The engine's movement rules --------------------------------------------------------------------------------------
     def _tics(self, g, queue, n):
         """Run n tics of the engine's player movement. Returns displacement and the changed fields."""
-        moved, v, h, age, down, queue = np.zeros(2), g.v, g.h, g.turning, set(g.down), list(queue)
+        moved, v, free, h, age, down, queue = np.zeros(2), g.v, g.free, g.h, g.turning, set(g.down), list(queue)
         for _ in range(n):
             while queue:  # each tic reads key events up to and including one release
                 pressed, k = queue.pop(0)
@@ -141,10 +140,11 @@ class Localizer:
             h += ((LEFT in down) - (RIGHT in down)) * (1 if age < SLOW_TURN_TICS else 4 if run else 2)
             a = self.a0 + h * TURN
             c, s = np.cos(a), np.sin(a)
-            v = v + np.array([forward * c - left * s, forward * s + left * c])
+            push = np.array([forward * c - left * s, forward * s + left * c])
+            v, free = v + push, (free + push) * FRICTION
             moved = moved + v
             v = v * FRICTION
-        return moved, dict(v=v, h=h, turning=age, down=frozenset(down), queue=tuple(queue))
+        return moved, dict(v=v, free=free, h=h, turning=age, down=frozenset(down), queue=tuple(queue))
 
     def _expand(self, g, frames=1):
         """Everything the engine might have done since the last picture, with how likely each is."""
@@ -159,13 +159,8 @@ class Localizer:
             else:
                 seen[queue] = [i, lp]
         for queue, (i, lp) in seen.items():
-            expected = frames * TICS_PER_FRAME
-            for n in {int(expected), int(np.ceil(expected))}:
-                moved, fields = self._tics(g, queue, n)
-                now = g.clock[0] + n - expected
-                clock = (now, min(now, g.clock[1]), max(now, g.clock[2]))
-                on_beat = 0.0 if clock[2] - clock[1] < 1.0 - 1e-6 else LOG_OFF_BEAT * (clock[2] - clock[1])
-                yield moved, n, dict(fields, used=i, clock=clock), lp + on_beat
+            moved, fields = self._tics(g, queue, frames)
+            yield moved, frames, dict(fields, used=i), lp
 
     # Picture against previous picture -----------------------------------------------------------------------------------
     @staticmethod
@@ -229,8 +224,10 @@ class Localizer:
         near = float(z.min()) < 70
         fits, new = {}, []
         solid = np.concatenate(self.solid) if self.solid else np.zeros((0, 2))
-        solid = solid[np.abs(solid - self.bank[0].p).max(1) < 60]
-        for g in self.bank:
+        solid = self._still_there(solid[np.abs(solid - self.bank[0].p).max(1) < 60], z)
+        top = self.bank[0]
+        freed = [replace(top, v=top.free, score=top.score + LOG_FREED)] if np.abs(top.free - top.v).max() > 0.7 else []
+        for g in self.bank + freed:
             R = rotation(self.a0 + g.h * TURN)
             for moved, n, fields, lp in self._expand(g, frames):
                 h, local = fields["h"], R.T @ moved
@@ -266,6 +263,17 @@ class Localizer:
         self.solid.append(g.p + np.stack([z, z * WallMap.TANGENT], 1)[close] @ rotation(self.a0 + g.h * TURN).T)
         self._remember(img)
         return self.pose
+
+    def _still_there(self, solid, z):
+        """Drop remembered obstacles that the current picture looks straight through, such as a door that has opened."""
+        g = self.bank[0]
+        rel = (solid - g.p) @ rotation(self.a0 + g.h * TURN)
+        ahead = np.maximum(rel[:, 0], 1.0)
+        column = (159.5 - FOCAL * rel[:, 1] / ahead - COLUMN_X[0]) / 4
+        inside = (rel[:, 0] > 8) & (column > 1) & (column < len(z) - 2)
+        i = np.clip(np.round(column).astype(int), 1, len(z) - 2)
+        beyond = np.minimum(np.minimum(z[i - 1], z[i]), z[i + 1])
+        return solid[~(inside & (beyond > ahead * 1.1 + 16))]
 
     @staticmethod
     def _touches(solid, p, moved):

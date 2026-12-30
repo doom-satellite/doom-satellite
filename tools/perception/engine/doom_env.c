@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "d_loop.h"
 #include "doomgeneric.h"
 #include "doomstat.h"
 #include "g_game.h"
@@ -192,6 +193,7 @@ void env_init(const char* wad, int episode, int map, int skill) {
     snprintf(e, sizeof e, "%d", episode);
     snprintf(m, sizeof m, "%d", map);
     snprintf(k, sizeof k, "%d", skill);
+    singletics = true;  // one game tic per frame, as DoomEngine runs it on the Teensy
     doomgeneric_Create(9, argv);
 }
 
