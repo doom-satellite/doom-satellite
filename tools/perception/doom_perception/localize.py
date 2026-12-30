@@ -30,6 +30,7 @@ SQUARE_SPREAD = np.radians(1.5)  # how well a wall's direction can be read from 
 LOG_LATE = (np.log(0.7), np.log(0.3))
 LOG_BUMP_NEAR, LOG_BUMP_FAR = -3.5, -7.0
 LOG_THROUGH_WALL = -8.0
+MAP_SHARE = 12.0
 LOG_FREED = -3.0  # undoing an earlier bump that never happened
 LOG_SLIDE_HIT, LOG_SLIDE_CLEAR = -0.7, -6.0
 PLAYER_HALF_WIDTH = 16.0
@@ -221,7 +222,7 @@ class Localizer:
             if self.map:
                 self.map.add(self.bank[0].p, self.a0, z, sd)
             return self.pose
-        near = float(z.min()) < 70
+        near = min([float(z.min()), *(o["depth"] for o in percept.get("objects", ()))]) < 70  # monsters and barrels block the way too
         fits, new = {}, []
         solid = np.concatenate(self.solid) if self.solid else np.zeros((0, 2))
         solid = self._still_there(solid[np.abs(solid - self.bank[0].p).max(1) < 60], z)
@@ -346,14 +347,14 @@ class Localizer:
             G, r = G[ok] / size[ok][:, None], r[ok] / size[ok]
             s = np.sqrt(3.0**2 + (sd[use][ok] * np.abs((rel[ok] * G).sum(1))) ** 2)
             loose = np.sqrt((2 * s) ** 2 + (24 * 0.4**i) ** 2)
-            w = 1 / (1 + (r / loose) ** 2) ** 2 / s**2 / 12  # neighbouring columns share errors
+            w = 1 / (1 + (r / loose) ** 2) ** 2 / s**2 / MAP_SHARE  # neighbouring columns, and successive pictures, share errors
             A = (G * w[:, None]).T @ G + prior
             step = -np.linalg.solve(A, G.T @ (w * r) + prior @ d)
             d = d + step
             if i > 2 and np.abs(step).max() < 0.05:
                 break
         cov = np.linalg.inv(A)
-        miss = np.minimum((r / s) ** 2, 9).mean() * len(z) / 24
+        miss = np.minimum((r / s) ** 2, 9).mean() * len(z) / 2 / MAP_SHARE
         gain = g.P[2:, :2] @ prior
         P = g.P.copy()
         P[:2, :2] = cov

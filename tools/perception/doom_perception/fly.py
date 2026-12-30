@@ -86,7 +86,8 @@ def fly(job):
         np.save(out / f"map_{map_}_{seed}.npy", pilot.world.odds)
         if a.record:
             np.savez(out / f"run_{map_}_{seed}.npz", pixels=np.array([q[0] for q in frames]), wall=np.array([q[2]["wall"] for q in frames]),
-                     block=np.array([q[2]["block"] for q in frames]), log=log)  # fmt: skip
+                     block=np.array([q[2]["block"] for q in frames]), log=log,
+                     objects=np.array([json.dumps([[o["cls"], o["x"], o["depth"]] for o in q[2]["objects"]]) for q in frames]))  # fmt: skip
     err = np.hypot(log[:, 0] - log[:, 3], log[:, 1] - log[:, 4])
     return dict(map=map_, seed=seed, result=result, seconds=round(len(log) / 30, 1), kills=int(log[-1, 8]), health=int(log[-1, 6]),
                 path=round(float(np.hypot(*np.diff(log[:, :2], axis=0).T).sum())), err_median=round(float(np.median(err)), 1),
