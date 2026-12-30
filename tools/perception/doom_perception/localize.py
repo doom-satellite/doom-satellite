@@ -16,6 +16,7 @@ from .env import DOWN, LEFT, RIGHT, SHIFT, STRAFE_L, STRAFE_R, UP, key_events
 from .labels import COLUMN_X
 
 TURN = 2 * np.pi * 320 / 65536
+STEPS = 65536 / 320  # turn steps in a full circle
 FRICTION = 0xE800 / 65536
 THRUST = 2048 / 65536
 FOCAL = 160.0
@@ -30,10 +31,13 @@ SQUARE_SPREAD = np.radians(1.5)  # how well a wall's direction can be read from 
 LOG_LATE = (np.log(0.7), np.log(0.3))
 LOG_BUMP_NEAR, LOG_BUMP_FAR = -3.5, -7.0
 LOG_THROUGH_WALL = -8.0
-MAP_SHARE = 12.0
+MAP_SHARE = 300.0
+LOOK_BACK = 3  # frames between comparisons with remembered pictures
+LOG_STRANGE = 30.0  # a remembered picture that fits worse than this says nothing: something in the scene changed
 LOG_FREED = -3.0  # undoing an earlier bump that never happened
 LOG_SLIDE_HIT, LOG_SLIDE_CLEAR = -0.7, -6.0
 PLAYER_HALF_WIDTH = 16.0
+RISE = 2.0  # eye height change per frame: walking bob and stairs
 NOISE_FREE, NOISE_BUMP = 0.15, 5.0  # map units per frame
 
 
@@ -113,6 +117,7 @@ class Localizer:
         self.beam = beam
         self.map = WallMap(pose[:2]) if use_map else None
         self.frame = 0
+        self.places = []  # remembered pictures: position, heading step, picture, frame number
         self.solid = deque(maxlen=45)  # obstacle points seen in the last few seconds, in map coordinates
 
     @property
@@ -171,8 +176,8 @@ class Localizer:
         a, b, c, d = img[i, j], img[i, j + 1], img[i + 1, j], img[i + 1, j + 1]
         return (a * (1 - fx) + b * fx) * (1 - fy) + (c * (1 - fx) + d * fx) * fy
 
-    def _align(self, img, depth, ref, turn, move, iterations=4):
-        """Fit the motion (forward, left) in the reference frame for a given turn. Returns motion, information, and the mismatch after and before fitting."""
+    def _align(self, img, depth, ref, turn, move, hold=False, slack=6.0):
+        """Fit the motion (forward, left) and the change in eye height for a given turn. Returns motion, information and mismatch. With `hold` only the height is fitted."""
         z = depth
         lat = z * TAN
         c, s = np.cos(turn), np.sin(turn)
@@ -180,38 +185,39 @@ class Localizer:
         up = UP_ROW * z[None] / FOCAL
         on_wall = (up > -36) & (up < 32)
         here = img[ROWS][:, COLS]
-        prior = np.eye(2) / 6.0**2
-        m, scale, first = move.copy(), 10.0, None
+        prior = np.diag([1e6, 1e6, 1 / RISE**2] if hold else [1 / slack**2, 1 / slack**2, 1 / RISE**2])
+        start = np.array([*move, 0.0])
+        m, scale = start.copy(), 10.0
         k = 1 / (4 * scale**2)  # neighbouring pixels share errors
-        for _ in range(iterations):
+        for _ in range(3 if hold else 4):
             zr, lr = np.maximum(fz + m[0], 8), fl + m[1]
             x = 159.5 - FOCAL * lr / zr
-            y = 84 - FOCAL * up / zr
-            mask = on_wall & ((x > 2) & (x < 316) & (fz + m[0] > 8))[None] & (y > 2) & (y < 130) & ~((y > 100) & (np.abs(x - 160) < 45)[None])
+            y = 84 - FOCAL * (up + m[2]) / zr
+            mask = on_wall & ((x > 2) & (x < 316) & (fz + m[0] > 8))[None] & (y > 2) & (y < 130) & ~((y > 100) & (np.abs(x - 160) < 45)[None]) & ~((y > 80) & (np.abs(x - 160) < 24)[None])
             seen = mask.sum()
             if seen < 60:
-                return move, np.zeros((2, 2)), 40.0, 40.0
+                return move, np.zeros((2, 2)), 40.0
             xx, yy = np.broadcast_to(np.clip(x, 2, 316), y.shape), np.clip(y, 2, 130)
-            r = (self._sample(ref, xx, yy) - here) * mask
-            gx = self._sample(self._gx, xx, yy) * mask
-            gy = self._sample(self._gy, xx, yy) * mask
+            r = (self._sample(ref[0], xx, yy) - here) * mask
+            gx = self._sample(ref[1], xx, yy) * mask
+            gy = self._sample(ref[2], xx, yy) * mask
             w = 1 / (1 + (r / scale) ** 2)
             cost = (1 - w)[mask].sum() / seen * mask.size * k * scale**2 / 2
-            first = cost if first is None else first
-            jz = gx * (FOCAL * lr / zr**2) + gy * (FOCAL * up / zr**2)
+            jz = gx * (FOCAL * lr / zr**2) + gy * (FOCAL * (up + m[2]) / zr**2)
             jl = gx * (-FOCAL / zr)
-            a, b, d = (w * jz * jz).sum() * k, (w * jz * jl).sum() * k, (w * jl * jl).sum() * k
-            H = np.array([[a, b], [b, d]])
-            g = k * np.array([(w * jz * r).sum(), (w * jl * r).sum()])
-            step = -np.linalg.solve(H + prior, g + prior @ (m - move))
+            J = np.stack([jz, jl, gy * (-FOCAL / zr)]).reshape(3, -1)
+            wj = J * w.reshape(-1)
+            H = k * wj @ J.T
+            step = -np.linalg.solve(H + prior, k * wj @ r.reshape(-1) + prior @ (m - start))
             m = m + np.clip(step, -8, 8)
             if np.abs(step).max() < 0.05:
                 break
-        return m, H, float(cost), float(first)
+        flat = H[:2, :2] - np.outer(H[:2, 2], H[2, :2]) / (H[2, 2] + prior[2, 2])  # what is known about the motion, whatever the height did
+        return m[:2], flat, float(cost)
 
     def update(self, frame, percept, frames=1):
         """Use the newest picture, `frames` after the last one. Returns the pose estimate for the moment it was drawn."""
-        img = ndimage.uniform_filter(self.lum[frame[:168]], 3)
+        img = self._contrast(frame)
         depth = np.interp(COLS, COLUMN_X, np.clip(percept["wall"], 8, 4000)).astype(np.float32)
         # Obstacles, not whatever is at eye height, go on the map: eye height changes on every stair.
         z = np.clip(percept["block"], 8, 4000)
@@ -234,7 +240,7 @@ class Localizer:
                 h, local = fields["h"], R.T @ moved
                 key = (h - g.h, *np.round(local / 3).astype(int))
                 if key not in fits:
-                    fits[key] = self._align(img, depth, self.prev, (h - g.h) * TURN, local)
+                    fits[key] = *self._align(img, depth, self.prev, (h - g.h) * TURN, local), self._align(img, depth, self.prev, (h - g.h) * TURN, local, hold=True)[2]
                 m, H, cost, first = fits[key]
                 score = g.score + lp
                 hit = self._touches(solid, g.p, moved)
@@ -245,25 +251,68 @@ class Localizer:
                     slid = moved * keep
                     key = (h - g.h, "slide", *np.round(R.T @ slid).astype(int))
                     if key not in fits:
-                        fits[key] = self._align(img, depth, self.prev, (h - g.h) * TURN, R.T @ slid, iterations=1)[3]
+                        fits[key] = self._align(img, depth, self.prev, (h - g.h) * TURN, R.T @ slid, hold=True)[2]
                     lost = np.abs(moved * (1 - keep)).max()
                     prior = LOG_SLIDE_HIT if hit and not self._touches(solid, g.p, slid) else LOG_SLIDE_CLEAR
                     P = g.P + np.diag([0.3**2 + 0.1 * lost**2 * (1 - keep[0]), 0.3**2 + 0.1 * lost**2 * (1 - keep[1]), 0.05, 0.05])
                     new.append(Guess(p=g.p + slid, P=P, score=score + prior - fits[key], **dict(fields, v=fields["v"] * keep)))
         self.bank = self._prune(new)
+        top = self.bank[0]  # a wrong turn step shows up as a view that sits askew, so keep both neighbours in play
+        askew = [replace(top, h=top.h + k, score=top.score + LOG_WRONG_STEP) for k in (-1, 1)]
+        if self.frame % LOOK_BACK == 0:
+            for place in self._familiar(top):
+                self.bank = self._prune([self._revisit(g, place, img, depth) for g in self.bank + askew])
+                askew = []
         if self.map:
-            top = self.bank[0]  # a wrong turn step shows up as walls that sit askew, so keep both neighbours in play
-            askew = [replace(top, h=top.h + k, score=top.score + LOG_WRONG_STEP) for k in (-1, 1)]
             slant = self._wall_directions(z)
             self.bank = self._prune([self._match_walls(self._square_up(g, slant), z, sd) for g in self.bank + askew])
             g = self.bank[0]
             if self.frame % 2 == 0 and all(o.h == g.h or o.score < -LOG_SURE for o in self.bank):
                 self.map.add(g.p, self.a0 + g.h * TURN, z, sd)
+        g = self.bank[0]
+        if self.frame % LOOK_BACK == 0 and all(o.h == g.h or o.score < -LOG_SURE for o in self.bank) and not any(
+            np.hypot(*(p - g.p)) < 40 and abs((h - g.h + STEPS / 2) % STEPS - STEPS / 2) < 10 for p, h, _, _ in self.places
+        ):
+            gy, gx = np.gradient(img)
+            self.places.append((g.p, g.h, (img, gx, gy), self.frame))
         close = z < 90
         g = self.bank[0]
         self.solid.append(g.p + np.stack([z, z * WallMap.TANGENT], 1)[close] @ rotation(self.a0 + g.h * TURN).T)
         self._remember(img)
         return self.pose
+
+    def _familiar(self, g):
+        """Remembered pictures taken near here, looking the same way: the oldest, which has drifted least, and the nearest."""
+        near = []
+        for place in self.places:
+            away, turn = np.hypot(*(place[0] - g.p)), abs((place[1] - g.h + STEPS / 2) % STEPS - STEPS / 2)
+            if away < 120 and turn < 17 and self.frame - place[3] > 5:
+                near.append((away + 4 * turn, place))
+        if not near:
+            return []
+        near.sort(key=lambda q: q[0])
+        oldest = min((q for q in near if q[0] < 100), key=lambda q: q[1][3], default=near[0])[1]
+        return [oldest] if oldest is near[0][1] else [oldest, near[0][1]]
+
+    def _revisit(self, g, place, img, depth):
+        """Correct a guess by lining the picture up with one remembered from nearby."""
+        p, h, ref, _ = place
+        R = rotation(self.a0 + h * TURN)
+        m, H, cost = self._align(img, depth, ref, (g.h - h) * TURN, R.T @ (g.p - p), slack=15.0)
+        if cost >= LOG_STRANGE:
+            return replace(g, score=g.score - LOG_STRANGE)
+        noise = (1.0 + 0.08 * np.hypot(*m)) ** 2  # wall distance errors scale with how far apart the two views are
+        cov = R @ np.linalg.inv(H + 1e-3 * np.eye(2)) @ R.T + noise * np.eye(2)
+        gap = p + R @ m - g.p
+        S = g.P[:2, :2] + cov
+        K = g.P[:, :2] @ np.linalg.inv(S)
+        d = K @ gap
+        return replace(g, p=g.p + d[:2], v=g.v + d[2:], P=g.P - K @ g.P[:2], score=g.score - cost - 0.5 * gap @ np.linalg.solve(S, gap))
+
+    def _contrast(self, frame):
+        """Local contrast rather than brightness, so muzzle flashes and flickering lights change little."""
+        q = 70 * np.log(ndimage.uniform_filter(self.lum[frame[:168]], 3) + 8)
+        return q - ndimage.uniform_filter(q, 31)
 
     def _still_there(self, solid, z):
         """Drop remembered obstacles that the current picture looks straight through, such as a door that has opened."""
@@ -286,8 +335,8 @@ class Localizer:
         return int(((after < PLAYER_HALF_WIDTH - 3.0) & (after < before - 0.3)).sum()) >= 2
 
     def _remember(self, img):
-        self.prev = img
-        self._gy, self._gx = np.gradient(img)
+        gy, gx = np.gradient(img)
+        self.prev = (img, gx, gy)
 
     @staticmethod
     def _fuse(g, R, moved, n, fields, free_score, score, m, H, cost, first, near):
