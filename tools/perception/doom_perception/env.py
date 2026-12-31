@@ -68,6 +68,7 @@ class DoomEnv:
         self.block_depth = view("env_block_depth", C.c_float, (W,))
         self.wall_kind = view("env_wall_kind", C.c_ubyte, (W,))
         self.block_kind = view("env_block_kind", C.c_ubyte, (W,))
+        self.slime = view("env_slime", C.c_ubyte, (42, 80))
         self.wall_top = view("env_wall_top", C.c_int, (W,))
         self.wall_bottom = view("env_wall_bottom", C.c_int, (W,))
         lib.env_sprites.restype = C.POINTER(Sprite)

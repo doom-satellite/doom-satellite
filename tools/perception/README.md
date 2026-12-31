@@ -1,7 +1,7 @@
 # perception
 
 Plays DOOM from the Teensy's frames alone. A small network turns each 320x200 palette-index frame into wall distances,
-doors, switches, enemies and items. A position filter works out where the player is from those distances, the pictures and
+doors, switches, enemies, items and slime. A position filter works out where the player is from those distances, the pictures and
 the keys it sent. A rule-based pilot picks the keys. Neither the filter nor the pilot reads the WAD's level data or engine state.
 
 Tested only on the Linux engine so far, not on the Teensy.
@@ -34,8 +34,9 @@ $D --wad $WAD --out data/test --maps 11 --frames 6000 --shards 6 --seed 501     
 python -m doom_perception.evaluate --data data/test --wad $WAD --weights data/net.pt
 ```
 
-These commands have not been run end to end. The network behind the reported results was trained in four stages, about
-47,000 steps in total, each resuming from the last (`--resume`) while the labels, picture sets and outputs were still changing.
+These commands have not been run end to end. The network behind the reported results was trained in five stages. The first
+four, about 47,000 steps in total, each resumed from the last (`--resume`) while the labels, picture sets and outputs were still
+changing. The fifth added the slime output alone, leaving the others as they were: 2,500 steps with `--slime-only` on 40,000 new pictures.
 A single run from scratch may score differently.
 
 ## Fly

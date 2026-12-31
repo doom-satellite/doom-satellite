@@ -38,7 +38,7 @@ def targets(objects):
     return heat, weight, reg, on
 
 
-def losses(obj, col, compass, heat, weight, reg, on, wall, block, wall_kind, block_kind, real_look, real_things, angle):
+def losses(obj, col, compass, slime, heat, weight, reg, on, wall, block, wall_kind, block_kind, real_look, real_things, angle, slime_area):
     n = len(CLASSES)
     p = obj[:, :n].sigmoid().clamp(1e-4, 1 - 1e-4)
     pos = (heat > 0.999).float()
@@ -68,6 +68,9 @@ def losses(obj, col, compass, heat, weight, reg, on, wall, block, wall_kind, blo
     logs = compass[:, 2].clamp(-5, 2)
     total = total + (miss / logs.exp() + logs).mean() + miss.mean()
     parts.append(miss.mean() / 4)
+    bce = F.binary_cross_entropy_with_logits(slime, slime_area, reduction="none").mean((1, 2))
+    parts.append((bce * real_look).sum() / real_look.sum().clamp(min=1))
+    total = total + 4 * parts[-1]
     return total, parts
 
 
@@ -86,6 +89,7 @@ class Frames(torch.utils.data.IterableDataset):
             r["pixels"][flip] = r["pixels"][flip][:, :, ::-1]
             for f in ("wall", "block", "wall_kind", "block_kind"):
                 r[f][flip] = r[f][flip][:, ::-1]
+            r["slime"][flip] = r["slime"][flip][:, :, ::-1]
             angle = r["pose"][:, 2] * np.where(flip, -1, 1)
             r["objects"]["cx"][flip] = 319 - r["objects"]["cx"][flip]
             pal = np.repeat(self.pal[None], self.batch, 0) * rng.uniform(0.7, 1.4, (self.batch, 1, 1)) * rng.uniform(0.92, 1.08, (self.batch, 1, 3))
@@ -94,7 +98,7 @@ class Frames(torch.utils.data.IterableDataset):
             mix = (hurt * rng.uniform(0.1, 0.6, self.batch))[:, None, None]
             pal = np.clip(pal * (1 - mix) + tint * mix, 0, 1).astype(np.float32)
             x = pal[np.arange(self.batch)[:, None, None], r["pixels"]].transpose(0, 3, 1, 2)
-            yield [torch.from_numpy(np.ascontiguousarray(a)) for a in (x, *targets(r["objects"]), r["wall"], r["block"], r["wall_kind"], r["block_kind"], r["real_look"], r["real_things"], angle.astype(np.float32))]
+            yield [torch.from_numpy(np.ascontiguousarray(a)) for a in (x, *targets(r["objects"]), r["wall"], r["block"], r["wall_kind"], r["block_kind"], r["real_look"], r["real_things"], angle.astype(np.float32), r["slime"].astype(np.float32) / 16)]
 
 
 def main():
@@ -107,12 +111,17 @@ def main():
     p.add_argument("--lr", type=float, default=3e-3)
     p.add_argument("--workers", type=int, default=2)
     p.add_argument("--resume")
+    p.add_argument("--slime-only", action="store_true", help="train the slime output and leave everything else as resumed")
     p.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     a = p.parse_args()
     net = Perception().to(a.device)
     if a.resume:
         net.load_state_dict(torch.load(a.resume, map_location=a.device, weights_only=True), strict=False)
-    opt = torch.optim.AdamW(net.parameters(), a.lr, weight_decay=0.01)
+    if a.slime_only:
+        net.eval()  # keeps the running averages of the shared layers as they are
+        net.requires_grad_(False)
+        net.slime.train().requires_grad_(True)
+    opt = torch.optim.AdamW([q for q in net.parameters() if q.requires_grad], a.lr, weight_decay=0.01)
     sched = torch.optim.lr_scheduler.OneCycleLR(opt, a.lr, total_steps=a.steps + 1, pct_start=0.05 if a.resume else 0.1)
     pal = palette(a.wad).astype(np.float32) / 255
     loader = torch.utils.data.DataLoader(Frames(sorted(a.data.rglob("*.npy")), pal, a.batch, a.steps), None, num_workers=a.workers, prefetch_factor=4)
@@ -120,6 +129,7 @@ def main():
     for i, b in enumerate(loader):
         b = [t.to(a.device) for t in b]
         loss, parts = losses(*net(b[0]), *b[1:])
+        loss = 4 * parts[-1] if a.slime_only else loss
         opt.zero_grad()
         loss.backward()
         torch.nn.utils.clip_grad_norm_(net.parameters(), 5.0)
@@ -128,7 +138,7 @@ def main():
         v = np.array([loss.item(), *[q.item() for q in parts]])
         run = v if run is None else 0.98 * run + 0.02 * v
         if i % 100 == 0:
-            print(f"{i} {time.time() - start:.0f}s loss {run[0]:.3f} det {run[1]:.3f} reg {run[2]:.3f} wall {run[3]:.3f} block {run[4]:.3f} compass {np.degrees(run[5]):.2f}", flush=True)
+            print(f"{i} {time.time() - start:.0f}s loss {run[0]:.3f} det {run[1]:.3f} reg {run[2]:.3f} wall {run[3]:.3f} block {run[4]:.3f} compass {np.degrees(run[5]):.2f} slime {run[6]:.4f}", flush=True)
         if i % 1000 == 999:
             torch.save(net.state_dict(), a.out)
     torch.save(net.state_dict(), a.out)

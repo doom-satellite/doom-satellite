@@ -36,6 +36,8 @@ class Pilot:
         """One frame. Returns the set of keys to hold."""
         self.t += 1
         self.world.update(pose, percept["block"], percept["block_kind"], percept.get("block_sd"))
+        if "slime" in percept:
+            self.world.see_slime(pose, percept["slime"], percept["block"])
         self.track.append(np.array(pose[:2]))
         self._feel(pose)
         keys = self._fight(pose, percept, hud)

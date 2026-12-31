@@ -48,6 +48,24 @@ class Map(unittest.TestCase):
             w.update((0.0, 0.0, 0.0), np.full(n, 300.0), np.zeros(n, int), np.full(n, 0.5))
         self.assertFalse((w.odds > 0.5).any())
 
+    def test_slime_ahead_costs_more_than_plain_floor_but_can_be_crossed(self):
+        n = len(COLUMN_X)
+        slime = np.zeros((42, 80))
+        slime[:, :40] = 1  # the left half of the picture
+        w = World(0.0, 0.0)
+        for _ in range(10):
+            w.update((0.0, 0.0, 0.0), np.full(n, 400.0), np.zeros(n, int))
+            w.see_slime((0.0, 0.0, 0.0), slime, np.full(n, 400.0))
+        cost, _ = w.costs()
+        left, right = cost[tuple(w.cell((150.0, 60.0)))], cost[tuple(w.cell((150.0, -60.0)))]
+        self.assertGreater(right, 0)
+        self.assertGreater(left, right + 5)
+
+    def test_slime_behind_a_wall_is_not_put_on_the_map(self):
+        w = World(0.0, 0.0)
+        w.see_slime((0.0, 0.0, 0.0), np.ones((42, 80)), np.full(len(COLUMN_X), 80.0))
+        self.assertLessEqual(w.slime[tuple(w.cell((150.0, 0.0)))], 0)
+
 
 class Motion(unittest.TestCase):
     """The filter's copy of the engine's movement rules."""

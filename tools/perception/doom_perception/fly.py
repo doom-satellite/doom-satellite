@@ -22,7 +22,7 @@ def true_percept(env, state):
     objects = [dict(score=1.0, cls=int(o["cls"]), x=float(o["cx"]), y=float(o["cy"]), width=float(o["w"]), depth=float(o["depth"]))
                for o in r["objects"] if o["cls"] >= 0 and not o["faint"]]  # fmt: skip
     return dict(wall=np.where(r["wall"] > 0, r["wall"], 2000), wall_kind=r["wall_kind"], block=np.where(r["block"] > 0, r["block"], 2000),
-                block_kind=r["block_kind"], objects=objects)  # fmt: skip
+                block_kind=r["block_kind"], objects=objects, slime=r["slime"] / 16)  # fmt: skip
 
 
 class KeyLink:

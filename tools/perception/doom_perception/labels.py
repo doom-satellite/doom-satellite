@@ -31,6 +31,7 @@ RECORD = np.dtype(
         ("wall_kind", "u1", COLUMNS),
         ("block_kind", "u1", COLUMNS),
         ("objects", OBJECT, MAX_OBJECTS),
+        ("slime", "u1", (42, 80)),  # visible slime pixels in each 4x4 cell
         ("map", "i4"),
         ("pose", "f4", 3),
         ("damage", "i4"),
@@ -54,6 +55,7 @@ def record(env, state):
     r["wall"], r["block"] = env.wall_depth[COLUMN_X], env.block_depth[COLUMN_X]
     r["wall_kind"], r["block_kind"] = env.wall_kind[COLUMN_X], env.block_kind[COLUMN_X]
     r["map"], r["pose"], r["damage"] = state.map, (state.x, state.y, state.angle), state.damagecount
+    r["slime"] = env.slime
     r["objects"]["cls"] = -1
     found = [(sprite_class(s), s) for s in env.sprites(4)]
     found = sorted((f for f in found if f[0] >= 0), key=lambda f: f[1].depth)[:MAX_OBJECTS]

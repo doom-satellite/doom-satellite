@@ -21,7 +21,7 @@ def score(frames, see, threshold=0.4, near=800.0, batch=32):
         chunk = frames[i : i + batch]
         x = see.pal[torch.from_numpy(np.array(chunk["pixels"])).long().to(see.device)].permute(0, 3, 1, 2)
         with torch.inference_mode():
-            obj, col, compass = see.net(x)
+            obj, col, compass, _ = see.net(x)
         facts = decode(obj, col, threshold)
         read = np.arctan2(*compass[:, :2].cpu().numpy().T[::-1]) / 4
         turned.append(np.abs((read - chunk["pose"][:, 2] + np.pi / 4) % (np.pi / 2) - np.pi / 4))

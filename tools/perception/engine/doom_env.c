@@ -110,6 +110,10 @@ static int line_kind(const line_t* line, int remote_door) {
     return kind;
 }
 
+extern visplane_t visplanes[];
+extern visplane_t* lastvisplane;
+static unsigned char slime[42][80];
+
 static void label_walls(void) {
     memset(wall_depth, 0, sizeof wall_depth);
     memset(block_depth, 0, sizeof block_depth);
@@ -209,6 +213,20 @@ static void label_sprites(void) {
         }
 }
 
+// Where green slime shows: visible pixels in each 4x4 cell. The floor's texture is what a picture can reveal, not its damage.
+static void label_slime(void) {
+    const int first = R_FlatNumForName("NUKAGE1");
+    memset(slime, 0, sizeof slime);
+    for (const visplane_t* p = visplanes; p < lastvisplane; p++) {
+        if (p->picnum < first || p->picnum > first + 2 || p->height >= viewz) continue;
+        for (int x = p->minx; x <= p->maxx; x++)
+            for (int y = p->top[x]; y <= p->bottom[x] && y < viewheight; y++)
+                if (!masks[y][x]) slime[y / 4][x / 4]++;
+    }
+}
+
+const unsigned char* env_slime(void) { return &slime[0][0]; }
+
 void env_init(const char* wad, int episode, int map, int skill) {
     static char e[4], m[4], k[4];
     static char* argv[] = {"doom", "-iwad", 0, "-nosound", "-skill", k, "-warp", e, m, 0};
@@ -235,6 +253,7 @@ void env_step(int ms, int labels) {
         rebuild_tables();
         label_walls();
         label_sprites();
+        label_slime();
     }
 }
 

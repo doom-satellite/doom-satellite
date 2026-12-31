@@ -13,7 +13,9 @@ SEE_FREE, SEE_HIT = 900.0, 700.0
 STEPS = np.arange(6.0, SEE_FREE, 8.0)
 DOOR, LOCKED, SWITCH, EXIT = 1, 2, 3, 4
 BLUR = 40.0  # map units
-BACK = 60.0
+BACK, SLIME = 60.0, 12.0  # extra cost of a doorway already used, and of each cell of damaging slime
+EYE, SUNK = 41.0, 24.0  # height of the player's eyes above the floor, and how far slime usually lies below it
+WADE = 200.0  # extra cost of a goal that lies in slime, so that everything else is tried first
 MIN_SHARE = 0.25  # share of the looks at a wall that must call it a door or switch before it counts as one
 
 
@@ -24,6 +26,7 @@ class World:
         self.kinds = np.zeros((5, N, N), np.float32)
         self.looks = np.zeros((N, N), np.float32)
         self.penalty = np.zeros((N, N), np.float32)
+        self.slime = np.zeros((N, N), np.float32)  # above zero is slime, below zero is ordinary floor
         self.felt = {}  # cells the player has bumped into: times touched, and when to stop believing it
         self.t = 0
         self.visited = np.zeros((N, N), bool)
@@ -69,6 +72,20 @@ class World:
             if self.t < until:
                 self.odds[c] = 4
 
+    def see_slime(self, pose, slime, block):
+        """Put the slime in view on the map. `slime` is the chance of it in each 4x4 cell of the picture."""
+        rows = np.arange(24, 40)  # closer in, the weapon hides the floor
+        x, y, a = pose
+        dirs = np.stack([np.cos(a) - TAN * np.sin(a), np.sin(a) + TAN * np.cos(a)], 1)
+        wading = self.slime[tuple(self.cell((x, y)))] > 0.5
+        wet = slime[rows] > 0.5
+        for here, drop, vote in ((wet, 0.0 if wading else SUNK, 0.3), (~wet, 0.0, -0.15)):
+            z = (EYE + drop) * FOCAL / (4 * rows + 2 - 84)
+            pts = np.array([x, y]) + dirs[None] * z[:, None, None]
+            seen = here & (z[:, None] < 350) & (z[:, None] < block[None] - 8)
+            self._add(self.slime, pts[seen], vote)
+        np.clip(self.slime, -3, 3, self.slime)
+
     def touch(self, xy, side):
         """The player pushed towards `side` (a unit vector along one map axis) and did not move: something solid is there.
 
@@ -110,7 +127,7 @@ class World:
         cost[near_door & (room >= 1.0) & (door | (self.odds < 0.5))] = 6.0
         passed = self._is((DOOR, LOCKED), 1.0) & ndimage.binary_dilation(self.visited)
         cost[(cost > 0) & passed] += BACK  # search this room before going back through its door
-        return np.where(cost > 0, cost + self.penalty, -1), door
+        return np.where(cost > 0, cost + self.penalty + SLIME * (self.slime > 0.5), -1), door
 
     def plan(self, pose):
         """Distances to everywhere reachable, the frontier cells, and a function that traces a route."""
@@ -125,14 +142,15 @@ class World:
         search = MCP_Geometric(np.where(sub > 0, sub, -1))
         dist, _ = search.find_costs([tuple(start - lo)])
         unknown = np.abs(self.odds[lo[0] : hi[0], lo[1] : hi[1]]) < 0.2
-        frontier = np.isfinite(dist) & (sub < 5) & ndimage.binary_dilation(unknown)
+        slime = SLIME * (self.slime[lo[0] : hi[0], lo[1] : hi[1]] > 0.5)
+        frontier = np.isfinite(dist) & (sub - slime < 5) & ndimage.binary_dilation(unknown)
         labels, n = ndimage.label(frontier, np.ones((3, 3)))
         clusters = []
         for i, box in enumerate(ndimage.find_objects(labels), 1):
             cells = np.argwhere(labels[box] == i) + [box[0].start, box[1].start]
             if len(cells) >= 3:
                 best = cells[np.argmin(dist[cells[:, 0], cells[:, 1]])]
-                clusters.append((float(dist[tuple(best)]), len(cells), best + lo))
+                clusters.append((float(dist[tuple(best)]) + WADE * (slime[tuple(best)] > 0), len(cells), best + lo))
 
         # Places to try for a door that was not recognised: beside a wall with unseen ground behind it, dead ends first.
         area = tuple(slice(a, b) for a, b in zip(lo, hi))
@@ -145,7 +163,7 @@ class World:
             c = np.unravel_index(np.argmin(np.where(beside, dist - 6 * lonely, np.inf)), dist.shape)
             walls = np.argwhere(wall & behind & ~self.tried[area])
             w = walls[np.argmin(np.hypot(*(walls - c).T))]
-            probes.append((float(dist[c]), self.centre(w + lo), np.array(c) + lo))
+            probes.append((float(dist[c]) + WADE * (slime[c] > 0), self.centre(w + lo), np.array(c) + lo))
 
         def reach(xy, within=4):
             """Cheapest reachable cell close to a point, with its cost."""
