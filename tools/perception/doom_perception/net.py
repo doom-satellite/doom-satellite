@@ -1,6 +1,9 @@
 """The perception network: one 320x168 frame in; wall distances per screen column, a list of objects and a compass out."""
 
+import io
+
 import numpy as np
+import onnxruntime
 import torch
 from torch import nn
 from torch.nn import functional as F
@@ -62,6 +65,16 @@ class Perception(nn.Module):
         return self.objects(a), self.columns[-1](features), self.compass(features), self.slime(a)[:, 0]
 
 
+def on_cpu(net):
+    """The same network run by ONNX Runtime, which takes less than half the time PyTorch does on a CPU."""
+    file, options = io.BytesIO(), onnxruntime.SessionOptions()
+    torch.onnx.export(net, torch.zeros(1, 3, GRID_H * STRIDE, GRID_W * STRIDE), file, input_names=["x"], dynamic_axes={"x": {0: "n"}}, dynamo=False)
+    options.intra_op_num_threads = torch.get_num_threads()
+    options.add_session_config_entry("session.intra_op.allow_spinning", "0")  # busy waiting slows the rest of the player
+    session = onnxruntime.InferenceSession(file.getvalue(), options, providers=["CPUExecutionProvider"])
+    return lambda x: [torch.from_numpy(v) for v in session.run(None, {"x": x.numpy()})]
+
+
 class Perceiver:
     """Runs the network and turns its output into plain numbers."""
 
@@ -71,6 +84,8 @@ class Perceiver:
         self.net.load_state_dict(state)
         self.pal = torch.tensor(np.asarray(pal, np.float32) / 255, device=device)
         self.device = device
+        if device == "cpu":
+            self.net = on_cpu(self.net)
 
     @torch.inference_mode()
     def __call__(self, indexed, threshold=0.4):

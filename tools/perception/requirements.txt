@@ -1,5 +1,7 @@
 numba
 numpy
+onnx
+onnxruntime
 pillow
 scikit-image
 scipy
