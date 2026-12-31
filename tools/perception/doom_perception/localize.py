@@ -12,6 +12,7 @@ from dataclasses import dataclass, field, replace
 import numpy as np
 from scipy import ndimage
 
+from .align import fit
 from .env import DOWN, LEFT, RIGHT, SHIFT, STRAFE_L, STRAFE_R, UP, key_events
 from .labels import COLUMN_X
 
@@ -189,13 +190,6 @@ class Localizer:
                 yield moved, frames, dict(fields, used=i), lp + prior
 
     # Picture against previous picture -----------------------------------------------------------------------------------
-    @staticmethod
-    def _sample(img, x, y):
-        i, j = y.astype(np.int32), x.astype(np.int32)
-        fy, fx = (y - i).astype(np.float32), (x - j).astype(np.float32)
-        a, b, c, d = img[i, j], img[i, j + 1], img[i + 1, j], img[i + 1, j + 1]
-        return (a * (1 - fx) + b * fx) * (1 - fy) + (c * (1 - fx) + d * fx) * fy
-
     def _align(self, img, depth, ref, turn, move, hold=False, slack=6.0):
         """Fit the motion (forward, left) and the change in eye height for a given turn. Returns motion, information and mismatch. With `hold` only the height is fitted."""
         z = depth
@@ -203,35 +197,11 @@ class Localizer:
         c, s = np.cos(turn), np.sin(turn)
         fz, fl = c * z - s * lat, s * z + c * lat
         up = UP_ROW * z[None] / FOCAL
-        on_wall = (up > -36) & (up < 32)
         here = img[ROWS][:, COLS]
         prior = np.diag([1e6, 1e6, 1 / RISE**2] if hold else [1 / slack**2, 1 / slack**2, 1 / RISE**2])
-        start = np.array([*move, 0.0])
-        m, scale = start.copy(), 10.0
-        k = 1 / (SHARE * scale**2)  # neighbouring pixels share errors
-        for _ in range(3 if hold else 4):
-            zr, lr = np.maximum(fz + m[0], 8), fl + m[1]
-            x = 159.5 - FOCAL * lr / zr
-            y = 84 - FOCAL * (up + m[2]) / zr
-            mask = on_wall & ((x > 2) & (x < 316) & (fz + m[0] > 8))[None] & (y > 2) & (y < 130) & ~((y > 100) & (np.abs(x - 160) < 45)[None]) & ~((y > 80) & (np.abs(x - 160) < 24)[None])
-            seen = mask.sum()
-            if seen < 60:
-                return move, np.zeros((2, 2)), 40.0
-            xx, yy = np.broadcast_to(np.clip(x, 2, 316), y.shape), np.clip(y, 2, 130)
-            r = (self._sample(ref[0], xx, yy) - here) * mask
-            gx = self._sample(ref[1], xx, yy) * mask
-            gy = self._sample(ref[2], xx, yy) * mask
-            w = 1 / (1 + (r / scale) ** 2)
-            cost = (1 - w)[mask].sum() / seen * mask.size * k * scale**2 / 2
-            jz = gx * (FOCAL * lr / zr**2) + gy * (FOCAL * (up + m[2]) / zr**2)
-            jl = gx * (-FOCAL / zr)
-            J = np.stack([jz, jl, gy * (-FOCAL / zr)]).reshape(3, -1)
-            wj = J * w.reshape(-1)
-            H = k * wj @ J.T
-            step = -np.linalg.solve(H + prior, k * wj @ r.reshape(-1) + prior @ (m - start))
-            m = m + np.clip(step, -8, 8)
-            if np.abs(step).max() < 0.05:
-                break
+        m, H, cost, enough = fit(here, fz, fl, up, *ref, FOCAL, SHARE, prior, np.array([*move, 0.0]), 3 if hold else 4)
+        if not enough:
+            return move, np.zeros((2, 2)), 40.0
         flat = H[:2, :2] - np.outer(H[:2, 2], H[2, :2]) / (H[2, 2] + prior[2, 2])  # what is known about the motion, whatever the height did
         return m[:2], flat, float(cost)
 
