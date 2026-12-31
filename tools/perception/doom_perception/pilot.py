@@ -9,6 +9,7 @@ from .world import CELL, DOOR, EXIT, LOCKED, OFF, SWITCH, World
 FIRE_DEG = 5.0
 ENGAGE_UNITS = 900.0
 OFF_LIMITS = -1
+BARREL, BLAST = 5, 128.0  # object class, and the damage of an exploding barrel, less one for each unit away
 CENTRE = slice(COLUMNS // 2 - 4, COLUMNS // 2 + 4)
 
 
@@ -32,6 +33,7 @@ class Pilot:
         self.at_wall, self.at_door = 0, 0
         self.use_until, self.use_again = -1, 0  # pressing Use on an opening door closes it, so press once and wait
         self.given_up = []
+        self.dodging = 0  # frames spent getting a barrel out of the line of fire
         self.stuck_doors = []  # where a door did not open
         self.through = None  # a door just opened: where from, which way, how far, and when to stop waiting for it
 
@@ -41,6 +43,9 @@ class Pilot:
         self.world.update(pose, percept["block"], percept["block_kind"], percept.get("block_sd"))
         if "slime" in percept:
             self.world.see_slime(pose, percept["slime"], percept["block"])
+        for o in percept["objects"]:
+            if o["cls"] == BARREL and o["depth"] < 400:
+                self.world.see_barrel(self._place(pose, o))
         self.track.append(np.array(pose[:2]))
         self._feel(pose)
         keys = self._fight(pose, percept, hud)
@@ -53,6 +58,23 @@ class Pilot:
         self.sent = (self.sent + [turn])[-self.delay :]
         self.pushed.append(self._push(pose[2], keys))
         return keys
+
+    @staticmethod
+    def _place(pose, thing):
+        """Where on the map an object in the picture stands."""
+        x, y, a = pose
+        left = thing["depth"] * (159.5 - thing["x"]) / 160
+        return np.array([x + thing["depth"] * np.cos(a) - left * np.sin(a), y + thing["depth"] * np.sin(a) + left * np.cos(a)])
+
+    def _barrel_in_line(self, pose, foe, health):
+        """How far left of the shot at this enemy a barrel is that would hurt the player badly, or None."""
+        for b in self.world.barrels:
+            v = b - np.array(pose[:2])
+            d = np.hypot(*v)
+            off = wrap(np.arctan2(v[1], v[0]) - pose[2] - np.arctan((159.5 - foe["x"]) / 160))
+            if BLAST - d > 0.4 * health and d < foe["depth"] + 32 and (d < 24 or abs(off) < np.arctan(30 / d)):
+                return off
+        return None
 
     @staticmethod
     def _push(heading, keys):
@@ -97,6 +119,10 @@ class Pilot:
         foe = min(foes, key=lambda o: o["depth"] * (1 + 0.02 * abs(o["x"] - 159.5)))
         error = np.arctan((159.5 - foe["x"]) / 160)
         keys = self._turn(error, fine=True)
+        barrel = self._barrel_in_line(pose, foe, hud.get("health") or 100)
+        self.dodging = 0 if barrel is None else self.dodging + 1
+        if barrel is not None:  # step back and to the side until the shot is safe, but not for ever
+            return keys | {DOWN, STRAFE_R if barrel > 0 else STRAFE_L} if self.dodging < 60 else None
         if abs(error) < max(np.radians(FIRE_DEG), 0.35 * foe["width"] / 160):
             keys |= {FIRE}
         if foe["depth"] < 500 and self.t // 25 % 3:
@@ -148,12 +174,12 @@ class Pilot:
         start, way, far, opened_by, end = self.through
         xy, heading = np.array(pose[:2]), pose[2]
         gone = (xy - start) @ way
-        if gone > far - 16 or self.t > end or (self.t > opened_by and ahead < 48 and gone < far - 80):
-            if gone < far - 80:
+        if gone > far - 16 or self.t > end or (self.t > opened_by and ahead < 48 and gone < far - 64):
+            if gone < far - 64:  # never got as far as the face of the door
                 door = start + (far - 60) * way
                 self.stuck_doors.append(door)
                 if sum(np.hypot(*(door - q)) < 48 for q in self.stuck_doors) > 1:  # twice is enough
-                    self.world.mark(self.world.shut, door, radius=2)
+                    self.world.mark(self.world.shut, door, radius=4)
             elif gone > far - 16:  # the posts of this doorway look like doors too
                 self.world.mark(self.world.used, start + (far - 60) * way, radius=4)
             self.through, self.path = None, []

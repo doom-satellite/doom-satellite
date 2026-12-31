@@ -32,6 +32,7 @@ class World:
         self.visited = np.zeros((N, N), bool)
         self.tried = np.zeros((N, N), bool)  # walls where Use has been pressed
         self.shut = np.zeros((N, N), bool)  # supposed doors that never opened
+        self.barrels = []
         self.used = np.zeros((N, N), bool)  # doorways the player has walked through
 
     def cell(self, xy):
@@ -86,6 +87,13 @@ class World:
             seen = here & (z[:, None] < 350) & (z[:, None] < block[None] - 8)
             self._add(self.slime, pts[seen], vote)
         np.clip(self.slime, -3, 3, self.slime)
+
+    def see_barrel(self, xy):
+        for i, b in enumerate(self.barrels):
+            if np.hypot(*(b - xy)) < 48:
+                self.barrels[i] = 0.8 * b + 0.2 * xy
+                return
+        self.barrels = (self.barrels + [xy])[-20:]
 
     def touch(self, xy, side):
         """The player pushed towards `side` (a unit vector along one map axis) and did not move: something solid is there.
