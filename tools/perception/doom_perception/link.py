@@ -34,11 +34,18 @@ def chunks(seq, frame, pal=None):
 class FrameInput:
     """Receives frames either straight from the Teensy (DSF1 chunks) or forwarded whole by DoomFrameReader (DFRM)."""
 
-    def __init__(self, bind):
+    def __init__(self, bind, copy_to=None):
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4 << 20)
         self.sock.bind(address(bind))
+        self.copy_to = address(copy_to) if copy_to else None
         self.seq, self.data, self.got = None, None, set()
+
+    def _receive(self):
+        d = self.sock.recv(65535)
+        if self.copy_to:
+            self.sock.sendto(d, self.copy_to)
+        return self._take(d)
 
     def _take(self, d):
         if d[:4] == b"DFRM" and len(d) >= WHOLE.size:
@@ -68,9 +75,9 @@ class FrameInput:
         self.sock.settimeout(timeout)
         try:
             while found is None:
-                found = self._take(self.sock.recv(65535))
+                found = self._receive()
             self.sock.setblocking(False)
             while True:
-                found = self._take(self.sock.recv(65535)) or found
+                found = self._receive() or found
         except (TimeoutError, BlockingIOError):
             return found

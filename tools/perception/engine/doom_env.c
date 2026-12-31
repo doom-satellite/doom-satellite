@@ -40,7 +40,7 @@ typedef struct {
     float x, y, z, angle, momx, momy;
     int health, armor, ammo, weapon, keys;
     int leveltime, episode, map, in_level, menu, dead, kills, items, secrets, sector_special, damagecount;
-    int forwardmove, sidemove, angleturn, onground;
+    int forwardmove, sidemove, angleturn, onground, playing;
 } State;
 
 typedef struct {
@@ -235,7 +235,7 @@ void env_init(const char* wad, int episode, int map, int skill) {
     snprintf(m, sizeof m, "%d", map);
     snprintf(k, sizeof k, "%d", skill);
     singletics = true;  // one game tic per frame, as DoomEngine runs it on the Teensy
-    doomgeneric_Create(9, argv);
+    doomgeneric_Create(episode ? 9 : 4, argv);  // without a level it runs the demo loop, as the Teensy does at boot
 }
 
 void env_key(int pressed, int code) {
@@ -262,6 +262,7 @@ void env_state(State* s) {
     memset(s, 0, sizeof *s);
     s->episode = gameepisode; s->map = gamemap; s->leveltime = leveltime; s->menu = menuactive;
     s->in_level = gamestate == GS_LEVEL && p->mo != NULL;
+    s->playing = s->in_level && usergame;
     if (!s->in_level) return;
     s->x = p->mo->x / 65536.f; s->y = p->mo->y / 65536.f; s->z = p->mo->z / 65536.f;
     s->angle = p->mo->angle * (float)(6.283185307179586 / 4294967296.0);

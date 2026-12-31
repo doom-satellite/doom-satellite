@@ -4,9 +4,36 @@ Plays DOOM from the Teensy's frames alone. A small network turns each 320x200 pa
 doors, switches, enemies, items and slime. A position filter works out where the player is from those distances, the pictures and
 the keys it sent. A rule-based pilot picks the keys. Neither the filter nor the pilot reads the WAD's level data or engine state.
 
-Tested only on the Linux engine so far, not on the Teensy.
+Tested only on the Linux engine and a stand-in for the Teensy so far, not on the Teensy itself.
 
-## Setup
+## Play on the Teensy
+
+Runs on the Jetson (or any Linux computer) next to `DoomCoprocessor`, which needs the full-frame stream from
+[#10](https://github.com/doom-satellite/doom-satellite/pull/10). Nothing has to be compiled for this part.
+
+```bash
+cd tools/perception
+python3 -m venv venv && . venv/bin/activate
+pip install torch --index-url https://download.pytorch.org/whl/cpu && pip install -r requirements.txt
+
+# in another terminal, from the #10 checkout: takes frames on 50601 and keys on 50602, forwards whole frames to 50600
+python3 build-artifacts/python/fsw_main.py -a <teensy address> -f 127.0.0.1:50600
+
+python -m doom_perception.play --wad doom1.wad --watch-only          # reads frames, sends no key
+python -m doom_perception.play --wad doom1.wad --new-game            # starts E1M1 through the menus and plays it
+```
+
+`play` uses the trained network in `doom_perception/net.pt`; `--weights` picks another. It reads the WAD only for the palette and
+the status bar digits. Without `--new-game`, the player must be standing untouched at the start of a level. To watch, add
+`--copy-to 127.0.0.1:50610` and run `doom-satellite-view --bind 127.0.0.1:50610 --keys ''`.
+
+It releases every key when no frame arrives for half a second or on Ctrl-C, carries on when frames return, and stops after
+`--give-up` seconds without any (30), when the player dies, or when the level is finished. It ends with one line of results; `ms_p95`
+above 33 means it could not keep up with every frame.
+
+## Setup for the Linux engine
+
+Only for training, scoring and test flights.
 
 ```bash
 git submodule update --init --recursive lib/fprime-stress
@@ -42,15 +69,12 @@ A single run from scratch may score differently.
 ## Fly
 
 ```bash
-# repeated E1M1 runs inside one process; leave out --weights for engine truth
-python -m doom_perception.fly --wad $WAD --weights data/net.pt --pose filter --seeds 12 --seconds 240
+# repeated E1M1 runs inside one process; leave out --weights for engine truth, or give it a file to fly another network
+python -m doom_perception.fly --wad $WAD --weights --pose filter --seeds 12 --seconds 240
 
-# the same pieces over the Teensy's UDP packets: frames on 50601, keys on 50602
-python -m doom_perception.play --wad $WAD --weights data/net.pt &
-python -m doom_perception.standin --wad $WAD
+# the live player against a stand-in for the Teensy, starting from the demo loop
+python -m doom_perception.standin --wad $WAD --demo &
+python -m doom_perception.play --wad $WAD --new-game
 ```
-
-`play` releases every key when no frame arrives for half a second, carries on when they return, and stops after `--give-up` seconds
-(30). `--watch-only` never sends a key.
 
 Tests, which need no WAD or engine build: `python -m unittest discover -s tests -t .`

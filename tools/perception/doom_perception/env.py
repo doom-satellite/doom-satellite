@@ -9,8 +9,10 @@ import numpy as np
 
 W, VIEW_H, H = 320, 168, 200
 UP, DOWN, LEFT, RIGHT, STRAFE_L, STRAFE_R, USE, FIRE, SHIFT = 0xAD, 0xAF, 0xAC, 0xAE, 0xA0, 0xA1, 0xA2, 0xA3, 0xB6
+ESCAPE, ENTER = 0x1B, 0x0D
 MF_SHOOTABLE = 0x4
 WALL_KINDS = ("wall", "door", "locked door", "switch", "exit switch", "ledge")
+WEIGHTS = pathlib.Path(__file__).with_name("net.pt")  # the trained network that comes with this package
 _LIB = pathlib.Path(__file__).parents[1] / "engine/build/libdoomenv.so"
 
 
@@ -19,7 +21,7 @@ class State(C.Structure):
         (n, C.c_int)
         for n in (
             "health armor ammo weapon keys leveltime episode map in_level menu dead kills items secrets "
-            "sector_special damagecount forwardmove sidemove angleturn onground"
+            "sector_special damagecount forwardmove sidemove angleturn onground playing"
         ).split()
     ]
 

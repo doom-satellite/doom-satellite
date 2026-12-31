@@ -11,7 +11,7 @@ import time
 
 import numpy as np
 
-from .env import DoomEnv, palette
+from .env import WEIGHTS, DoomEnv, palette
 from .hud import Hud
 from .labels import record
 from .pilot import Pilot
@@ -114,7 +114,7 @@ def main():
     p.add_argument("--first-seed", type=int, default=0)
     p.add_argument("--skill", type=int, default=3)
     p.add_argument("--seconds", type=float, default=180)
-    p.add_argument("--weights", help="use the network; without it perception is engine truth")
+    p.add_argument("--weights", nargs="?", const=WEIGHTS, help="use the network, by default the included one; without this perception is engine truth")
     p.add_argument("--pose", choices=("truth", "filter"), default="truth")
     p.add_argument("--out")
     p.add_argument("--record", action="store_true")

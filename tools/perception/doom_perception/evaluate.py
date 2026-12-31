@@ -6,7 +6,7 @@ import pathlib
 import numpy as np
 import torch
 
-from .env import WALL_KINDS, palette
+from .env import WALL_KINDS, WEIGHTS, palette
 from .labels import CLASSES
 from .net import Perceiver, decode
 
@@ -73,7 +73,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--data", type=pathlib.Path, required=True)
     p.add_argument("--wad", required=True)
-    p.add_argument("--weights", required=True)
+    p.add_argument("--weights", default=WEIGHTS)
     p.add_argument("--frames", type=int, default=3000)
     p.add_argument("--threshold", type=float, nargs="+", default=[0.4])
     a = p.parse_args()

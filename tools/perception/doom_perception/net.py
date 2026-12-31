@@ -67,7 +67,7 @@ class Perceiver:
 
     def __init__(self, weights, pal, device="cpu"):
         state = torch.load(weights, map_location=device, weights_only=True)
-        self.net = Perception().to(device).eval()
+        self.net = Perception(len(state["stem.1.0.weight"])).to(device).eval()
         self.net.load_state_dict(state)
         self.pal = torch.tensor(np.asarray(pal, np.float32) / 255, device=device)
         self.device = device

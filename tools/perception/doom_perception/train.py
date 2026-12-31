@@ -110,11 +110,12 @@ def main():
     p.add_argument("--batch", type=int, default=32)
     p.add_argument("--lr", type=float, default=3e-3)
     p.add_argument("--workers", type=int, default=2)
+    p.add_argument("--width", type=int, default=32, help="channels in the first layers; a wider network is slower")
     p.add_argument("--resume")
     p.add_argument("--slime-only", action="store_true", help="train the slime output and leave everything else as resumed")
     p.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     a = p.parse_args()
-    net = Perception().to(a.device)
+    net = Perception(a.width).to(a.device)
     if a.resume:
         net.load_state_dict(torch.load(a.resume, map_location=a.device, weights_only=True), strict=False)
     if a.slime_only:
