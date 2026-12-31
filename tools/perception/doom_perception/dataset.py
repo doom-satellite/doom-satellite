@@ -14,7 +14,7 @@ MOVES = [(), (), (E.UP,), (E.UP, E.SHIFT), (E.DOWN,), (E.LEFT,), (E.RIGHT,), (E.
 
 
 def collect(job):
-    wad, out, maps, frames, seed, shuffle, foreign, facing = job
+    wad, out, maps, frames, seed, shuffle, foreign, facing, swap = job
     rng = np.random.default_rng(seed)
     env = E.DoomEnv(wad, maps[0] // 10, maps[0] % 10, 4)
     data = np.lib.format.open_memmap(out, "w+", RECORD, (frames,))
@@ -24,6 +24,8 @@ def collect(job):
         level = int(rng.choice(maps))
         env.new_game(level % 10, int(rng.integers(1, 5)), level // 10)
         env.shuffle_textures(int(rng.integers(1, 2**31)) if shuffle else 0)
+        if swap:
+            env.swap_switches(int(rng.integers(1, 2**31)))
         for _ in range(45):  # past the screen wipe and weapon raise
             state = env.step(labels=False)
         box, corners, fixtures = env.bounds(), env.vertices(), env.fixtures()
@@ -75,9 +77,10 @@ def main():
     p.add_argument("--shuffle", action="store_true", help="random wall and floor textures")
     p.add_argument("--foreign", action="store_true", help="not DOOM's own art: keep only the distances")
     p.add_argument("--facing", action="store_true", help="only spots looking at a door or switch, which random spots rarely do")
+    p.add_argument("--swap-switches", action="store_true", help="draw each switch with the art of a random other one")
     a = p.parse_args()
     a.out.mkdir(parents=True, exist_ok=True)
-    jobs = [(a.wad, a.out / f"shard{i:02d}.npy", a.maps, a.frames // a.shards, a.seed * 1000 + i, a.shuffle, a.foreign, a.facing) for i in range(a.shards)]
+    jobs = [(a.wad, a.out / f"shard{i:02d}.npy", a.maps, a.frames // a.shards, a.seed * 1000 + i, a.shuffle, a.foreign, a.facing, a.swap_switches) for i in range(a.shards)]
     ctx, running, dropped = mp.get_context("spawn"), {}, 0
     while jobs or running:
         while jobs and len(running) < a.jobs:

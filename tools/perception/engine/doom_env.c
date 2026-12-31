@@ -289,6 +289,19 @@ void env_shuffle_textures(unsigned seed) {
     for (int i = 0; i < numflats; i++) flattranslation[i] = seed && i != skyflatnum ? rand() % numflats : i;
 }
 
+// Draw each kind of switch with the art of another, so that a level with few switches still shows them all.
+void env_swap_switches(unsigned seed) {
+    int off[64], on[64], n = 0, m = 0;
+    srand(seed);
+    for (int i = 1; i < numtextures; i++) {
+        const char* name = textures[i];
+        if (!strncmp(name, "SW1", 3) && n < 64) off[n++] = i;
+        if (!strncmp(name, "SW2", 3) && m < 64) on[m++] = i;
+    }
+    for (int i = 0; i < n; i++) texturetranslation[off[i]] = off[rand() % n];
+    for (int i = 0; i < m; i++) texturetranslation[on[i]] = on[rand() % m];
+}
+
 void env_bounds(float* box) {
     box[0] = box[1] = 1e9f; box[2] = box[3] = -1e9f;
     for (int i = 0; i < numvertexes; i++) {

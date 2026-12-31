@@ -106,6 +106,10 @@ class DoomEnv:
         """Give walls and floors random textures; 0 restores the real ones."""
         self._lib.env_shuffle_textures(seed)
 
+    def swap_switches(self, seed):
+        """Draw each kind of switch with the art of another one, at random. Undone by `shuffle_textures(0)`."""
+        self._lib.env_swap_switches(seed)
+
     def bounds(self):
         b = (C.c_float * 4)()
         self._lib.env_bounds(b)
