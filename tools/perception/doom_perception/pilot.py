@@ -11,6 +11,7 @@ ENGAGE_UNITS = 900.0
 OFF_LIMITS = -1
 BARREL, BLAST = 5, 128.0  # object class, and the damage of an exploding barrel, less one for each unit away
 CENTRE = slice(COLUMNS // 2 - 4, COLUMNS // 2 + 4)
+REACH = 48  # press Use this close; the engine reaches 64, but distances are read a little short
 
 
 def wrap(a):
@@ -244,7 +245,7 @@ class Pilot:
         if self.goal_kind in ("switch", "door") and remaining < 90:
             aim = self.goal
             if self.goal_kind == "door":
-                if ahead < 64:
+                if ahead < REACH:
                     self._use(kind, pose, ahead)
                 self.at_door += 1
                 if self.at_door > 240:  # eight seconds and still shut: only a wall, or locked
@@ -255,7 +256,7 @@ class Pilot:
         error = wrap(np.arctan2(*(aim - xy)[::-1]) - heading)
         if self.goal_kind in ("switch", "probe") and remaining < 100:
             self.at_wall += 1
-            if ahead < 60 and abs(error) < np.radians(15) and self.t >= self.use_again:
+            if ahead < REACH and abs(error) < np.radians(15) and self.t >= self.use_again:
                 self.use_until, self.use_again = self.t + 3, self.t + 15
                 self.path, self.at_wall = [], 0
             elif self.at_wall > 120:  # cannot get in front of it
@@ -264,12 +265,12 @@ class Pilot:
         spot = self.world.cell(xy + ahead * np.array([np.cos(heading), np.sin(heading)]))
         if kind in (DOOR, LOCKED) and ahead < 64 and self.world.shut[tuple(spot)]:
             kind = OFF_LIMITS
-        if kind in (DOOR, LOCKED) and ahead < 64:
+        if kind in (DOOR, LOCKED) and ahead < REACH:
             self._use(kind, pose, ahead)
         if self.t <= self.use_until:
             keys |= {USE}
         keys |= self._turn(error)
-        if kind in (DOOR, LOCKED) and ahead < 64 and abs(error) < np.radians(30):
+        if kind in (DOOR, LOCKED) and ahead < REACH and abs(error) < np.radians(30):
             return keys  # stand still and let the door open
         if abs(error) < np.radians(35) and (ahead > 30 or abs(error) > np.radians(12)):
             keys |= {UP}
