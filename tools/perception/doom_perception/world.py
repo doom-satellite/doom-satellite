@@ -118,25 +118,43 @@ class World:
 
     def _add(self, grid, pts, w):
         i, ok = self._index(pts)
-        grid += np.bincount(i, np.broadcast_to(w, len(ok))[ok], N * N).reshape(N, N).astype(np.float32)
+        if len(i) == 0:
+            return
+        first, last = i.min() // N, i.max() // N + 1
+        size = (last - first) * N
+        grid[first:last] += np.bincount(i - first * N, np.broadcast_to(w, len(ok))[ok], size).reshape(-1, N).astype(np.float32)
 
-    def _is(self, kinds, votes):
-        n = self.kinds[list(kinds)].sum(0)
-        return (n > votes) & (n > MIN_SHARE * self.looks)
+    def _seen(self):
+        """The part of the grid that holds anything, with a margin. Working on the rest only takes time."""
+        some = self.odds != 0
+        box = []
+        for axis in (1, 0):
+            i = np.flatnonzero(some.any(axis))
+            box.append(slice(max(i[0] - 4, 0), i[-1] + 5) if len(i) else slice(0, N))
+        return tuple(box)
+
+    def _is(self, kinds, votes, area=(slice(None), slice(None))):
+        n = sum(self.kinds[k][area] for k in kinds)
+        return (n > votes) & (n > MIN_SHARE * self.looks[area])
 
     def costs(self):
         """Cost of standing in each cell; -1 where the player does not fit or nothing is known."""
-        wall = self.odds > 0.5
-        door = wall & self._is((DOOR, LOCKED), 1.0) & (~self.shut | ndimage.binary_dilation(self.visited, iterations=2))
+        area = self._seen()
+        odds, visited, known_door = self.odds[area], self.visited[area], self._is((DOOR, LOCKED), 1.0, area)
+        wall = odds > 0.5
+        door = wall & known_door & (~self.shut[area] | ndimage.binary_dilation(visited, iterations=2))
         room = ndimage.distance_transform_edt(~(wall & ~door))
-        cost = np.where(self.odds < -0.4, 1.0, -1.0)
+        cost = np.where(odds < -0.4, 1.0, -1.0)
         cost[(cost > 0) & (room < 3.0)] = 4.0
         cost[(cost > 0) & (room < 1.5)] = -1
         near_door = ndimage.binary_dilation(door, iterations=2)
-        cost[near_door & (room >= 1.0) & (door | (self.odds < 0.5))] = 6.0
-        passed = self._is((DOOR, LOCKED), 1.0) & (self.used | ndimage.binary_dilation(self.visited))
+        cost[near_door & (room >= 1.0) & (door | (odds < 0.5))] = 6.0
+        passed = known_door & (self.used[area] | ndimage.binary_dilation(visited))
         cost[(cost > 0) & passed] += BACK  # search this room before going back through its door
-        return np.where(cost > 0, cost + self.penalty + SLIME * (self.slime > 0.5), -1), door
+        whole, doors = np.full((N, N), -1.0), np.zeros((N, N), bool)
+        whole[area] = np.where(cost > 0, cost + self.penalty[area] + SLIME * (self.slime[area] > 0.5), -1)
+        doors[area] = door
+        return whole, doors
 
     def plan(self, pose):
         """Distances to everywhere reachable, the frontier cells, and a function that traces a route."""
@@ -200,6 +218,10 @@ class World:
 
     def landmarks(self, kinds, votes, dropped):
         """Centres of map features that have been seen often enough. The network mixes up similar kinds, so they are counted together."""
-        spots = self._is(kinds, votes) & (self.odds > 0.3) & ~dropped
+        area = self._seen()
+        spots = self._is(kinds, votes, area) & (self.odds[area] > 0.3) & ~dropped[area]
         labels, n = ndimage.label(spots, np.ones((3, 3)))
-        return [self.centre(np.array(c)) for c in ndimage.center_of_mass(self.kinds[list(kinds)].sum(0), labels, range(1, n + 1))] if n else []
+        if not n:
+            return []
+        weight, corner = sum(self.kinds[k][area] for k in kinds), [a.start for a in area]
+        return [self.centre(np.array(c) + corner) for c in ndimage.center_of_mass(weight, labels, range(1, n + 1))]

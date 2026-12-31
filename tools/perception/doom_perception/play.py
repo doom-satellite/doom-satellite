@@ -56,7 +56,7 @@ def main():
     p.add_argument("--new-game", action="store_true", help="first start E1M1 at normal skill through the menus")
     p.add_argument("--watch-only", action="store_true", help="never send a key")
     p.add_argument("--give-up", type=float, default=30, help="stop after this many seconds without a frame")
-    p.add_argument("--log", help="write one JSON line of facts per frame")
+    p.add_argument("--log", help="write one JSON line per frame: what was seen, and the ms spent on seeing, positioning and piloting")
     a = p.parse_args()
     torch.set_num_threads(a.threads)
     see, hud, pal = Perceiver(a.weights, palette(a.wad), a.device), Hud(a.wad), palette(a.wad)
@@ -86,20 +86,24 @@ def main():
             heard = t
             skipped += seq - last - 1 if last is not None else 0
             facts, numbers = see(frame), hud.read(frame)
+            seen = time.monotonic()
             if where is None:
                 where, pilot = Localizer(START, pal), Pilot(START)
             pose = where.update(frame, facts, frames=1 if last is None else max(1, seq - last))
+            placed = time.monotonic()
             want = pilot.step(pose, facts, numbers) if numbers["health"] else set()
             where.sent(want)
             keys.hold(want)
             over = 0 if numbers["health"] else over + 1
             last = seq
-            spent.append(time.monotonic() - t)
+            done = time.monotonic()
+            spent.append(done - t)
             if over > 60:  # dead, or the status bar is gone because the level is finished
                 result = "died" if numbers["health"] == 0 else "level finished"
                 break
             if log:
                 log.write(json.dumps(dict(seq=seq, pose=[round(float(v), 2) for v in pose], hud=numbers, goal=pilot.goal_kind,
+                                          ms=[round(1000 * v, 1) for v in (seen - t, placed - seen, done - placed)],
                                           objects=[{k: round(float(v), 2) for k, v in o.items()} for o in facts["objects"]])) + "\n")  # fmt: skip
     except KeyboardInterrupt:
         pass
