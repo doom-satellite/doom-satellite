@@ -11,21 +11,22 @@ FIELDS = {"ammo": (44, 171), "health": (90, 171), "armor": (221, 171)}
 
 
 def _patch(data):
-    w, h, _, _ = struct.unpack_from("<4h", data)
+    """The picture, and how far left of its position it is drawn."""
+    w, h, offset, _ = struct.unpack_from("<4h", data)
     out = np.full((h, w), -1, np.int16)
     for x, pos in enumerate(struct.unpack_from(f"<{w}i", data, 8)):
         while data[pos] != 255:
             top, n = data[pos], data[pos + 1]
             out[top : top + n, x] = np.frombuffer(data, np.uint8, n, pos + 3)
             pos += n + 4
-    return out
+    return out, offset
 
 
 class Hud:
     def __init__(self, wad):
         lumps = {n: d for n, d in wad_lumps(wad) if n.startswith("STTNUM")}
         self.digits = [_patch(lumps[f"STTNUM{i}"]) for i in range(10)]
-        self.width = self.digits[0].shape[1]
+        self.width = self.digits[0][0].shape[1]
 
     def read(self, frame):
         """Return {field: number or None} for a full 200-line palette-index frame."""
@@ -42,7 +43,8 @@ class Hud:
         return out
 
     def _match(self, frame, digit, x, y):
+        digit, offset = digit
         h, w = digit.shape
-        x += self.width - w
+        x -= offset  # the 1 is narrower than the others
         area, on = frame[y : y + h, x : x + w], digit >= 0
         return (area[on] == digit[on]).mean() > 0.97
