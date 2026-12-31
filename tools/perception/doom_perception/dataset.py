@@ -3,6 +3,7 @@
 import argparse
 import multiprocessing as mp
 import pathlib
+from multiprocessing import connection
 
 import numpy as np
 
@@ -77,9 +78,21 @@ def main():
     a = p.parse_args()
     a.out.mkdir(parents=True, exist_ok=True)
     jobs = [(a.wad, a.out / f"shard{i:02d}.npy", a.maps, a.frames // a.shards, a.seed * 1000 + i, a.shuffle, a.foreign, a.facing) for i in range(a.shards)]
-    with mp.get_context("spawn").Pool(a.jobs, maxtasksperchild=1) as pool:
-        for f in pool.imap_unordered(collect, jobs):
-            print("wrote", f)
+    ctx, running, dropped = mp.get_context("spawn"), {}, 0
+    while jobs or running:
+        while jobs and len(running) < a.jobs:
+            job = jobs.pop(0)
+            running[job[1]] = ctx.Process(target=collect, args=(job,))
+            running[job[1]].start()
+        connection.wait([worker.sentinel for worker in running.values()])
+        for f in [f for f, worker in running.items() if not worker.is_alive()]:
+            if running.pop(f).exitcode:  # the stock engine ends its whole process when a view is too complex for it
+                f.unlink(missing_ok=True)
+                dropped += 1
+            else:
+                print("wrote", f, flush=True)
+    if dropped:
+        print(f"dropped {dropped} unfinished shards: the engine quit while making them")
 
 
 if __name__ == "__main__":
