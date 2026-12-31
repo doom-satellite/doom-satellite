@@ -32,6 +32,7 @@ class World:
         self.visited = np.zeros((N, N), bool)
         self.tried = np.zeros((N, N), bool)  # walls where Use has been pressed
         self.shut = np.zeros((N, N), bool)  # supposed doors that never opened
+        self.used = np.zeros((N, N), bool)  # doorways the player has walked through
 
     def cell(self, xy):
         return np.floor((np.asarray(xy) - self.origin) / CELL).astype(int)
@@ -125,7 +126,7 @@ class World:
         cost[(cost > 0) & (room < 1.5)] = -1
         near_door = ndimage.binary_dilation(door, iterations=2)
         cost[near_door & (room >= 1.0) & (door | (self.odds < 0.5))] = 6.0
-        passed = self._is((DOOR, LOCKED), 1.0) & ndimage.binary_dilation(self.visited)
+        passed = self._is((DOOR, LOCKED), 1.0) & (self.used | ndimage.binary_dilation(self.visited))
         cost[(cost > 0) & passed] += BACK  # search this room before going back through its door
         return np.where(cost > 0, cost + self.penalty + SLIME * (self.slime > 0.5), -1), door
 
@@ -185,9 +186,9 @@ class World:
         grid[c[0] - radius : c[0] + radius + 1, c[1] - radius : c[1] + radius + 1] = True
 
     def been(self, xy):
-        """Has the player stood here, such as in this doorway?"""
+        """Has the player stood here, such as in this doorway, or gone through the door it belongs to?"""
         c = self.cell(xy)
-        return self.visited[c[0] - 1 : c[0] + 2, c[1] - 1 : c[1] + 2].any()
+        return self.used[tuple(c)] or self.visited[c[0] - 1 : c[0] + 2, c[1] - 1 : c[1] + 2].any()
 
     def landmarks(self, kinds, votes, dropped):
         """Centres of map features that have been seen often enough. The network mixes up similar kinds, so they are counted together."""

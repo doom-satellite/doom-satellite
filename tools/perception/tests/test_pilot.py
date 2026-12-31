@@ -33,6 +33,37 @@ class PilotKeys(unittest.TestCase):
         self.assertFalse(any(env.FIRE in k for k in self.fly(view(400.0, [foe]), dict(health=100, ammo=0, armor=0), 30)))
 
 
+
+class Doors(unittest.TestCase):
+    """The pilot faces a door 50 units ahead along x, with its goal on the door."""
+
+    def setUp(self):
+        self.p = pilot.Pilot((0.0, 0.0, 0.0))
+        self.p.t, self.p.goal, self.p.goal_kind, self.p.path = 100, np.array([52.0, 0.0]), "door", [np.array([52.0, 0.0])]
+        self.p._use(pilot.DOOR, (0.0, 0.0, 0.0), 50.0)
+
+    def test_walks_through_an_opened_door_and_counts_the_doorway_as_done(self):
+        self.assertIsNotNone(self.p.through)
+        self.p.t += 40
+        self.assertIn(env.UP, self.p._go_through((20.0, 0.0, 0.0), view(300.0), 300.0))
+        self.assertIsNone(self.p._go_through((105.0, 0.0, 0.0), view(300.0), 300.0))
+        for post in (-34.0, 34.0):
+            self.assertTrue(self.p.world.been((52.0, post)))
+
+    def test_writes_off_a_door_that_stays_shut_twice(self):
+        for _ in range(2):
+            self.p.t += 100
+            self.assertIsNone(self.p._go_through((0.0, 0.0, 0.0), view(45.0), 45.0))
+            self.p._use(pilot.DOOR, (0.0, 0.0, 0.0), 50.0)
+        self.assertTrue(self.p.world.shut[tuple(self.p.world.cell((54.0, 0.0)))])
+
+    def test_ignores_a_door_the_route_does_not_lead_through(self):
+        self.p.through, self.p.goal_kind, self.p.path = None, "explore", [np.array([-40.0, 0.0]), np.array([-80.0, 0.0])]
+        self.p.t += 100
+        self.p._use(pilot.DOOR, (0.0, 0.0, 0.0), 50.0)
+        self.assertIsNone(self.p.through)
+
+
 class Map(unittest.TestCase):
     def test_wall_ahead_is_an_obstacle_and_the_floor_before_it_is_open(self):
         w = World(0.0, 0.0)

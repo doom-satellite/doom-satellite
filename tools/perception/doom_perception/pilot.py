@@ -8,6 +8,7 @@ from .world import CELL, DOOR, EXIT, LOCKED, OFF, SWITCH, World
 
 FIRE_DEG = 5.0
 ENGAGE_UNITS = 900.0
+OFF_LIMITS = -1
 CENTRE = slice(COLUMNS // 2 - 4, COLUMNS // 2 + 4)
 
 
@@ -31,6 +32,8 @@ class Pilot:
         self.at_wall, self.at_door = 0, 0
         self.use_until, self.use_again = -1, 0  # pressing Use on an opening door closes it, so press once and wait
         self.given_up = []
+        self.stuck_doors = []  # where a door did not open
+        self.through = None  # a door just opened: where from, which way, how far, and when to stop waiting for it
 
     def step(self, pose, percept, hud):
         """One frame. Returns the set of keys to hold."""
@@ -124,9 +127,57 @@ class Pilot:
         _, self.goal_kind, self.goal, cell = min(options, key=lambda o: o[0])
         self.path = route(cell)
 
-    def _use(self, kind):
+    def _enter(self, xy, heading, ahead):
+        """Having pressed Use on a door, plan to walk straight through it."""
+        square = np.round(heading / (np.pi / 2)) * np.pi / 2
+        way = square if abs(wrap(heading - square)) < np.radians(25) else heading
+        way = np.array([np.cos(way), np.sin(way)])
+        ahead_of = np.array(self.path).reshape(-1, 2) - xy
+        beyond = (ahead_of @ way > ahead + 8) & (np.hypot(*(ahead_of - np.outer(ahead_of @ way, way)).T) < 40)
+        if self.goal_kind != "door" and not beyond[:12].any():
+            return  # the route does not lead through it
+        if self.goal_kind == "door" and self.goal is not None:  # line up with the middle of the door
+            off = self.goal - xy
+            off = off - (off @ way) * way
+            if np.hypot(*off) < 40:
+                xy = xy + off
+        self.through = (xy, way, ahead + 64, self.t + 75, self.t + 240)
+
+    def _go_through(self, pose, percept, ahead):
+        """Keys for walking through a door that was just opened, or None when that is over."""
+        start, way, far, opened_by, end = self.through
+        xy, heading = np.array(pose[:2]), pose[2]
+        gone = (xy - start) @ way
+        if gone > far - 16 or self.t > end or (self.t > opened_by and ahead < 48 and gone < far - 80):
+            if gone < far - 80:
+                door = start + (far - 60) * way
+                self.stuck_doors.append(door)
+                if sum(np.hypot(*(door - q)) < 48 for q in self.stuck_doors) > 1:  # twice is enough
+                    self.world.mark(self.world.shut, door, radius=2)
+            elif gone > far - 16:  # the posts of this doorway look like doors too
+                self.world.mark(self.world.used, start + (far - 60) * way, radius=4)
+            self.through, self.path = None, []
+            return None
+        error = wrap(np.arctan2(*(start + (far + 32) * way - xy)[::-1]) - heading)
+        keys = self._turn(error) | ({USE} if self.t <= self.use_until else set())
+        if ahead > 40 and abs(error) < np.radians(30):
+            keys |= {UP}
+        return keys | self._sidestep(percept)
+
+    @staticmethod
+    def _sidestep(percept):
+        near = percept["block"] / np.cos(OFF)
+        if near[:24].min() < 26 and near[-24:].min() > 40:
+            return {STRAFE_R}
+        if near[-24:].min() < 26 and near[:24].min() > 40:
+            return {STRAFE_L}
+        return set()
+
+    def _use(self, kind, pose, ahead):
         if self.t < self.use_again:
             return
+        if kind in (DOOR, LOCKED) or self.goal_kind == "door":
+            self._enter(np.array(pose[:2]), pose[2], ahead)
         self.use_until, self.use_again = self.t + 3, self.t + (80 if kind in (DOOR, LOCKED) else 25)
         self.door_tries += 1
         if self.door_tries > 6 and self.goal is not None:
@@ -137,6 +188,11 @@ class Pilot:
         if self.unstick > 0:
             self.unstick -= 1
             return self.unstick_keys
+        ahead = float(np.median(percept["block"][CENTRE]))
+        if self.through:
+            keys = self._go_through(pose, percept, ahead)
+            if keys is not None:
+                return keys
         if self.t % 10 == 1 or not self.path:
             self._choose(pose)
         if len(self.track) > 50 and np.hypot(*(self.track[-1] - np.array(self.track[-45]))) < 12 and self.t % 45 == 0:
@@ -151,7 +207,6 @@ class Pilot:
         if self.goal is None or not self.path:
             return {LEFT}
         keys = set()
-        ahead = float(np.median(percept["block"][CENTRE]))
         kind = np.bincount(percept["block_kind"][CENTRE], minlength=6).argmax()
         # Follow the path a little way ahead of the player.
         d = np.hypot(*(np.array(self.path) - xy).T)
@@ -164,7 +219,7 @@ class Pilot:
             aim = self.goal
             if self.goal_kind == "door":
                 if ahead < 64:
-                    self._use(kind)
+                    self._use(kind, pose, ahead)
                 self.at_door += 1
                 if self.at_door > 240:  # eight seconds and still shut: only a wall, or locked
                     self.world.mark(self.world.shut, self.goal, radius=2)
@@ -180,8 +235,11 @@ class Pilot:
             elif self.at_wall > 120:  # cannot get in front of it
                 self.world.mark(self.world.tried, self.goal)
                 self.path, self.at_wall = [], 0
+        spot = self.world.cell(xy + ahead * np.array([np.cos(heading), np.sin(heading)]))
+        if kind in (DOOR, LOCKED) and ahead < 64 and self.world.shut[tuple(spot)]:
+            kind = OFF_LIMITS
         if kind in (DOOR, LOCKED) and ahead < 64:
-            self._use(kind)
+            self._use(kind, pose, ahead)
         if self.t <= self.use_until:
             keys |= {USE}
         keys |= self._turn(error)
@@ -191,12 +249,7 @@ class Pilot:
             keys |= {UP}
             if abs(error) < np.radians(15) and ahead > 200:
                 keys |= {SHIFT}
-        near = percept["block"] / np.cos(OFF)
-        if near[:24].min() < 26 and near[-24:].min() > 40:
-            keys |= {STRAFE_R}
-        elif near[-24:].min() < 26 and near[:24].min() > 40:
-            keys |= {STRAFE_L}
-        return keys
+        return keys | self._sidestep(percept)
 
 
 __all__ = ["Pilot", "CELL"]
