@@ -15,7 +15,7 @@ Runs on the Jetson (or any Linux computer) next to `DoomCoprocessor`, which need
 ```bash
 cd tools/perception
 python3 -m venv venv && . venv/bin/activate
-pip install torch --index-url https://download.pytorch.org/whl/cpu && pip install -r requirements.txt
+pip install -r requirements.txt --extra-index-url https://download.pytorch.org/whl/cpu
 
 # in another terminal, from the #10 checkout: takes frames on 50601 and keys on 50602, forwards whole frames to 50600
 python3 build-artifacts/python/fsw_main.py -a <teensy address> -f 127.0.0.1:50600
