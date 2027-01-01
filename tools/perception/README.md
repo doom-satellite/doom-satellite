@@ -55,17 +55,15 @@ $D --wad $WAD --out data/train/b --frames 72000 --shards 8 --seed 2 --shuffle   
 $D --wad $FREEDOOM --out data/train/c --frames 60000 --shards 24 --seed 3 --foreign \
     --maps 11 12 13 14 15 16 17 18 21 22 23 24 25 26 27 28                               # other art, distances only
 $D --wad $WAD --out data/train/d --frames 60000 --shards 24 --seed 77 --facing           # doors and switches
-$D --wad $WAD --out data/train/e --frames 40000 --shards 16 --seed 78 --facing --swap-switches  # optional: every switch drawn with random switch art, E1M1's included
-python -m doom_perception.train --data data/train --wad $WAD --out data/net.pt --steps 47000
+$D --wad $WAD --out data/train/e --frames 40000 --shards 16 --seed 78 --facing --swap-switches  # switches drawn with random switch art, E1M1's included
+python -m doom_perception.train --data data/train --wad $WAD --out data/net.pt --batch 64 --steps 60000
 
 $D --wad $WAD --out data/test --maps 11 --frames 6000 --shards 6 --seed 501              # E1M1
 python -m doom_perception.evaluate --data data/test --wad $WAD --weights data/net.pt
 ```
 
-These commands have not been run end to end. The network behind the reported results was trained in five stages. The first
-four, about 47,000 steps in total, each resumed from the last (`--resume`) while the labels, picture sets and outputs were still
-changing. The fifth added the slime output alone, leaving the others as they were: 2,500 steps with `--slime-only` on 40,000 new pictures.
-A single run from scratch may score differently.
+The included network was trained from scratch in one run on these picture sets (two shards of `c` were lost), on a GPU, with
+`--width 32 --batch 64 --steps 60000`. The commands have not been rerun as written.
 
 ## Fly
 
