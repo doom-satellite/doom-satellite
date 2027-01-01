@@ -22,15 +22,16 @@ PLAY_KEYS = (UP, DOWN, LEFT, RIGHT, STRAFE_L, STRAFE_R, USE, FIRE, SHIFT)
 ALLOWED = {*PLAY_KEYS, ESCAPE, ENTER}  # never y, which confirms Quit
 REPEAT = 3  # frames between repeated releases; the engine reads one per tic, so repeating faster would hold up real ones
 HELD = 0.25  # seconds between repeats of a held key; DoomKeyBridge lets go of a key it has not heard about for 1 s
+STOPS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT, signal.SIGTSTP)  # Ctrl-Z too: a paused player would hold its keys
 MAX_GAP = 90  # frames of movement worth working out after a dropout; the keys were let go long before
 
 
 class Keys:
-    """Sends key changes, the press of every held key each HELD seconds, and between changes the release of one other key at a time."""
+    """Sends key changes, the press of every held key each HELD seconds, and the release of one other key at a time when none is due."""
 
     def __init__(self, to, armed):
         self.sock, self.to, self.armed, self.down = socket.socket(socket.AF_INET, socket.SOCK_DGRAM), address(to), armed, set()
-        self.quiet = 0  # calls without a change
+        self.quiet = 0  # calls without a release of their own
         self.sent = {}  # when each held key's press was last sent
         self.again = []  # presses to send once more, because a press of Use is over before the next repeat
 
@@ -47,10 +48,10 @@ class Keys:
             self.sent.setdefault(k, now)
         self.sent = {k: t for k, t in self.sent.items() if k in self.down}
         self.again = [k for pressed, k in changes if pressed and k in PLAY_KEYS]
-        self.quiet = 0 if changes else self.quiet + 1
-        if self.quiet and self.quiet % REPEAT == 0:
+        if all(pressed for pressed, _ in changes):
+            self.quiet += 1
             k = PLAY_KEYS[self.quiet // REPEAT % len(PLAY_KEYS)]
-            if k not in self.down:
+            if self.quiet % REPEAT == 0 and k not in self.down:
                 self._send(0, k)
 
     def release(self, times=5):
@@ -88,16 +89,18 @@ def tap(keys, frames, key):
 
 
 def level_started(keys, frames, hud):
-    """Full health, the first 50 bullets, a view that stands still until a key is pressed, and moves then. A demo does not wait for keys."""
+    """Full health, the first 50 bullets, a view that stands still until a key is pressed, moves then, and stands still again. A demo does not wait for keys."""
     wait(frames, 2.5)
     views = [wait(frames, 0.5) for _ in range(4)]
     tap(keys, frames, STRAFE_L)
     views.append(wait(frames, 0.5))
-    if any(v is None for v in views):
+    wait(frames, 1)
+    after = [wait(frames, 0.5) for _ in range(2)]
+    if any(v is None for v in views + after):
         return False
     numbers = hud.read(views[-1])
-    moved = [(a[:VIEW_H] != b[:VIEW_H]).mean() for a, b in zip(views, views[1:])]
-    return (numbers["health"], numbers["ammo"]) == (100, 50) and max(moved[:-1]) < 0.1 and moved[-1] > 0.2
+    *before, moved, settled = [(a[:VIEW_H] != b[:VIEW_H]).mean() for a, b in [*zip(views, views[1:]), after]]
+    return (numbers["health"], numbers["ammo"]) == (100, 50) and max(*before, settled) < 0.1 and moved > 0.2
 
 
 def wait(frames, seconds):
@@ -119,6 +122,8 @@ def warm_up(see, hud, pal):
 
 
 def stop(signum, _):
+    for s in STOPS:  # a second one must not cut the release of the keys short
+        signal.signal(s, signal.SIG_IGN)
     raise KeyboardInterrupt
 
 
@@ -144,9 +149,8 @@ def main():
     log = open(a.log, "w", buffering=1) if a.log else None
     spent, last, skipped, over, result = deque(maxlen=100_000), None, 0, 0, "stopped"
     begun = heard = time.monotonic()
-    signals = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT)
     try:
-        for s in signals:
+        for s in STOPS:
             signal.signal(s, stop)
         if a.new_game:
             if frames.newest(a.give_up) is None:
@@ -182,7 +186,7 @@ def main():
             want = wiggle(where.frame - 1)
             if want is None:
                 want = pilot.step(pose, facts, numbers) if numbers["health"] else set()
-            where.sent(want)
+            where.sent(want, after=int((time.monotonic() - t) * 30))  # the game went on while this picture was worked on
             keys.hold(want)
             if pilot.lost:
                 result = "lost"
@@ -201,7 +205,7 @@ def main():
     except KeyboardInterrupt:
         pass
     finally:
-        for s in signals:
+        for s in STOPS:
             signal.signal(s, signal.SIG_IGN)
         keys.release()
     if not spent:

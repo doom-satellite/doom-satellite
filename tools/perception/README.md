@@ -9,20 +9,35 @@ a stand-in for the Teensy, not on the Teensy itself.
 
 ## Play on the Teensy
 
-Runs on the Jetson (or any Linux computer) next to `DoomCoprocessor`, which needs the full-frame stream from
-[#10](https://github.com/doom-satellite/doom-satellite/pull/10). Nothing has to be compiled for this part.
+Runs on the Jetson (or any Linux computer) next to `DoomCoprocessor`. The Teensy needs the `DoomFlight` firmware of this tree, which
+sends the full-frame stream. Nothing has to be compiled for the player itself.
 
-```bash
-cd tools/perception
-python3 -m venv venv && . venv/bin/activate
-pip install -r requirements.txt --extra-index-url https://download.pytorch.org/whl/cpu
+1. Set up the player, once. `doom1.wad` is the shareware WAD, the same one the Teensy runs.
 
-# in another terminal, from the #10 checkout: takes frames on 50601 and keys on 50602, forwards whole frames to 50600
-python3 build-artifacts/python/fsw_main.py -a <teensy address> -f 127.0.0.1:50600
+   ```bash
+   cd tools/perception
+   python3 -m venv venv && . venv/bin/activate
+   pip install -r requirements.txt --extra-index-url https://download.pytorch.org/whl/cpu
+   python -m unittest discover -s tests -t .       # needs no Teensy and no WAD
+   ```
 
-python -m doom_perception.play --wad doom1.wad --watch-only          # reads frames, sends no key
-python -m doom_perception.play --wad doom1.wad --new-game            # starts E1M1 through the menus and plays it
-```
+2. Build and start the coprocessor in another terminal, from the top of the checkout (see section 6 of the top `README.md`). It takes
+   frames on 50601 and keys on 50602, and forwards whole frames to 50600. Only one program can read 50600, so close any viewer on it.
+
+   ```bash
+   python3 build-artifacts/python/fsw_main.py -a <teensy address> -f 127.0.0.1:50600
+   ```
+
+3. Wait until DOOM's demo runs on the Teensy; the engine starts by itself. Check that the frames arrive, without sending a key, and play:
+
+   ```bash
+   python -m doom_perception.play --wad doom1.wad --watch-only    # Ctrl-C after a few seconds; prints how many frames it read
+   python -m doom_perception.play --wad doom1.wad --new-game      # starts E1M1 through the menus and plays it
+   ```
+
+4. Stop the player with Ctrl-C before stopping the coprocessor.
+
+To try it without a Teensy, use the two commands at the end of "Fly" below.
 
 `play` uses the trained network in `doom_perception/net.pt`; `--weights` picks another. It reads the WAD only for the palette and
 the status bar digits. Without `--new-game`, the player must be standing untouched at the start of a level. To watch, add
@@ -32,11 +47,14 @@ With `--new-game` it checks that the level really started before it plays, becau
 fro for three seconds to measure how late its keys take effect.
 
 It releases every key when no frame arrives for half a second, and when it stops: on Ctrl-C or a normal `kill`, after `--give-up`
-seconds without a frame (30), when the game restarts, when the player dies, or when the level is finished. It cannot do so if it is
-killed with `kill -9` or the computer loses power, and `DoomKeyBridge` in #10 has no timeout of its own. Then the last keys stay down
-until something releases them. A held key's press is repeated four times a second and every other key's release about once a second, so a lost datagram is put right.
+seconds without a frame (30), when the game restarts, when the player dies, or when the level is finished. It repeats the press of a
+held key four times a second and every other key's release about once a second, so a lost datagram is put right. If the player is killed
+with `kill -9`, `DoomKeyBridge` releases its keys after a second. Keys can still stay down if the coprocessor itself is killed or
+crashes, or the link to the Teensy is lost; then reset the Teensy.
 
-It ends with one line of results; `ms_p95` above 33 means it could not keep up with every frame.
+It ends with one line of results: `level finished`, `died`, `no frames`, `lost` (it no longer knows where it is), `game restarted` or
+`stopped`. If it says "the level did not start", run it again. After a finish the game waits on the score screen; `--new-game` starts
+E1M1 again. `ms_p95` above 33 means it could not keep up with every frame.
 
 ## Setup for the Linux engine
 

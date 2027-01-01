@@ -6,7 +6,7 @@ from unittest import mock
 
 import numpy as np
 
-from doom_perception.env import ENTER, FIRE, UP
+from doom_perception.env import ENTER, FIRE, LEFT, UP
 from doom_perception.link import CHUNK, KEY, WHOLE, FrameInput, ahead, chunks
 from doom_perception.play import ALLOWED, PLAY_KEYS, Keys
 
@@ -162,6 +162,16 @@ class KeyPackets(unittest.TestCase):
         for _ in range(30):
             keys.hold({FIRE})
         self.assertEqual(self.held(), {FIRE})
+
+    def test_a_lost_release_is_repeated_while_other_keys_keep_changing(self):
+        keys = self.keys()
+        keys.hold({UP, FIRE})
+        real, keys.sock = keys.sock, Lost()
+        keys.hold(set())
+        keys.sock = real
+        for i in range(60):
+            keys.hold({LEFT} if i // 2 % 2 else set())
+        self.assertEqual(self.held() - {LEFT}, set())
 
     def test_a_held_key_is_sent_often_enough_for_the_bridge_to_keep_it_down(self):
         """DoomKeyBridge lets go of a key whose press it has not had for 1 s, whatever the other keys do."""
