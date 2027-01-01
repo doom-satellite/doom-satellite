@@ -2,6 +2,7 @@ import socket
 import threading
 import time
 import unittest
+from unittest import mock
 
 import numpy as np
 
@@ -133,6 +134,10 @@ class KeyPackets(unittest.TestCase):
         except TimeoutError:
             return out
 
+    def received_now(self):
+        self.engine.settimeout(0.001)
+        return self.received()
+
     def test_changes_are_sent_presses_twice_and_letting_go_releases_all(self):
         keys = self.keys()
         keys.hold({UP})
@@ -157,6 +162,16 @@ class KeyPackets(unittest.TestCase):
         for _ in range(30):
             keys.hold({FIRE})
         self.assertEqual(self.held(), {FIRE})
+
+    def test_a_held_key_is_sent_often_enough_for_the_bridge_to_keep_it_down(self):
+        """DoomKeyBridge lets go of a key whose press it has not had for 1 s, whatever the other keys do."""
+        keys, now, presses = self.keys(), [0.0], []
+        with mock.patch("doom_perception.play.time.monotonic", lambda: now[0]):
+            for i in range(140):  # four seconds at 35 frames a second, FIRE changing all the time
+                now[0] = i / 35
+                keys.hold({UP, FIRE} if i % 2 else {UP})
+                presses += [now[0] for _, pressed, k in self.received_now() if pressed and k == UP]
+        self.assertLess(max(np.diff([*presses, 139 / 35])), 0.3)
 
     def test_a_failed_send_is_tried_again(self):
         keys = self.keys()

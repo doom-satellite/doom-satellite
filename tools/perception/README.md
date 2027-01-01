@@ -34,7 +34,7 @@ fro for three seconds to measure how late its keys take effect.
 It releases every key when no frame arrives for half a second, and when it stops: on Ctrl-C or a normal `kill`, after `--give-up`
 seconds without a frame (30), when the game restarts, when the player dies, or when the level is finished. It cannot do so if it is
 killed with `kill -9` or the computer loses power, and `DoomKeyBridge` in #10 has no timeout of its own. Then the last keys stay down
-until something releases them. Each key's state is repeated about once a second, so a lost datagram is put right.
+until something releases them. A held key's press is repeated four times a second and every other key's release about once a second, so a lost datagram is put right.
 
 It ends with one line of results; `ms_p95` above 33 means it could not keep up with every frame.
 

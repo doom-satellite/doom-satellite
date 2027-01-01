@@ -20,16 +20,18 @@ from .pilot import Pilot
 START = (0.0, 0.0, np.pi / 2)  # the map's own origin; levels start the player facing along an axis
 PLAY_KEYS = (UP, DOWN, LEFT, RIGHT, STRAFE_L, STRAFE_R, USE, FIRE, SHIFT)
 ALLOWED = {*PLAY_KEYS, ESCAPE, ENTER}  # never y, which confirms Quit
-REPEAT = 3  # frames between repeats; the engine reads one release per tic, so repeating faster would hold up real ones
+REPEAT = 3  # frames between repeated releases; the engine reads one per tic, so repeating faster would hold up real ones
+HELD = 0.25  # seconds between repeats of a held key; DoomKeyBridge lets go of a key it has not heard about for 1 s
 MAX_GAP = 90  # frames of movement worth working out after a dropout; the keys were let go long before
 
 
 class Keys:
-    """Sends key changes, and between them repeats the state of one key at a time, so that a lost datagram is put right within a second."""
+    """Sends key changes, the press of every held key each HELD seconds, and between changes the release of one other key at a time."""
 
     def __init__(self, to, armed):
         self.sock, self.to, self.armed, self.down = socket.socket(socket.AF_INET, socket.SOCK_DGRAM), address(to), armed, set()
         self.quiet = 0  # calls without a change
+        self.sent = {}  # when each held key's press was last sent
         self.again = []  # presses to send once more, because a press of Use is over before the next repeat
 
     def hold(self, keys):
@@ -37,14 +39,19 @@ class Keys:
         for pressed, k in changes:
             if self._send(pressed, k):
                 (self.down.add if pressed else self.down.discard)(k)
-        for k in self.again:
-            if k in self.down:
+        now = time.monotonic()
+        for k in sorted(self.down & set(PLAY_KEYS)):
+            if k in self.again or now - self.sent.get(k, now) >= HELD:
                 self._send(1, k)
+                self.sent[k] = now
+            self.sent.setdefault(k, now)
+        self.sent = {k: t for k, t in self.sent.items() if k in self.down}
         self.again = [k for pressed, k in changes if pressed and k in PLAY_KEYS]
         self.quiet = 0 if changes else self.quiet + 1
         if self.quiet and self.quiet % REPEAT == 0:
             k = PLAY_KEYS[self.quiet // REPEAT % len(PLAY_KEYS)]
-            self._send(k in self.down, k)
+            if k not in self.down:
+                self._send(0, k)
 
     def release(self, times=5):
         """Let go of every key there is, several times over in case some of it is lost."""
