@@ -18,7 +18,8 @@ CENTRE = slice(COLUMNS // 2 - 4, COLUMNS // 2 + 4)
 KEEP_OFF, TURN_ROUND = 96.0, 75  # enemies that strike only from close by: back away inside this distance, and turn this many frames after a blow from out of sight
 SCALDS, FOES, FOE_GONE = (4, 5, 7, 10, 14, 20), (0, 1, 2, 3, 4, 6), 60  # health a damaging floor takes at once, with and without armour
 SCALD_EVERY = (24, 30)  # a damaging floor hurts every 32 tics, which is 27 or 28 pictures; one or two may have been lost
-STRUCK_EVERY = (24, 34)  # pictures between two losses to a damaging floor, for the close-enemy rule: 32 when none is missed, fewer when some are
+STRUCK_EVERY = (24, 36)  # pictures the game drew between two losses to a damaging floor, for the close-enemy rule: it hurts every 32 tics
+BEHIND = (24.0, 48.0)  # how far behind the player the floor must be known before it backs away
 SLIME_CHECKED = 40  # points of the route looked at for slime each frame
 PEEK_FROM, PEEK_AT, PEEK_FRAMES, CREEP = 110.0, 26.0, 20, 5  # creep from this far off a drop to this close, look this long; one step in CREEP frames
 PEEKED_APART, MAX_PEEKED = 64.0, 32
@@ -50,21 +51,25 @@ class Pilot:
         self.dodging = 0  # frames spent getting a barrel out of the line of fire
         self.stuck_doors = []  # where a door did not open
         self.close_foes, self.struck_health, self.turn_round = close_foes, None, 0  # Game.close_foes; the last health it read; turning until this frame
-        self.struck = -STRUCK_EVERY[1] - 1  # frame of the last loss of health the close-enemy rule saw
+        self.drops_seen = False  # the network reports drops in the floor
+        self.drawn = 0  # pictures the game has drawn, seen or not: a slow player misses some, and the game keeps its own beat
+        self.struck = -STRUCK_EVERY[1] - 1  # picture drawn at the last loss of health the close-enemy rule saw
         self.health, self.foe_seen, self.scalded = None, -FOE_GONE, -SCALD_EVERY[1] - 1
         self.peeked, self.looking = [], 0
         self.slime_known = False  # the route ahead is already known to cross slime
         self.through = None  # a door just opened: where from, which way, how far, and when to stop waiting for it
 
-    def step(self, pose, percept, hud):
-        """One frame. Returns the set of keys to hold."""
+    def step(self, pose, percept, hud, frames=1):
+        """One frame, the last of `frames` that the game drew since the one before. Returns the set of keys to hold."""
         self.t += 1
+        self.drawn += frames
         if not (np.isfinite(pose).all() and self.world.holds(pose[:2])):
             self.lost = True
             return set()
         self.world.update(pose, percept["block"], percept["block_kind"], percept.get("block_sd"))
         if "slime" in percept:
             self.world.see_slime(pose, percept["slime"], percept["block"], percept.get("drop"))
+            self.drops_seen = percept.get("drop") is not None
         for o in percept["objects"]:
             if o["cls"] == BARREL and o["depth"] < 400:
                 self.world.see_barrel(self._place(pose, o))
@@ -162,11 +167,16 @@ class Pilot:
             return keys | {DOWN, STRAFE_R if barrel > 0 else STRAFE_L} if self.dodging < 60 else None
         if abs(error) < max(np.radians(FIRE_DEG), 0.35 * foe["width"] / 160):
             keys |= {FIRE}
-        if self.close_foes and foe["depth"] < KEEP_OFF and self.dry <= 10:  # it cannot hurt from further off; the fist has to stay close
+        if self.close_foes and foe["depth"] < KEEP_OFF and self.dry <= 10 and self._floor_behind(pose):  # it cannot hurt from further off; the fist has to stay close
             keys |= {DOWN}
         if foe["depth"] < 500 and self.t // 25 % 3:
             keys |= {STRAFE_L if self.t // 25 % 2 else STRAFE_R}
         return keys
+
+    def _floor_behind(self, pose):
+        """Is the floor behind the player known, so that backing away cannot take it off a ledge or into slime?"""
+        back = -np.array([np.cos(pose[2]), np.sin(pose[2])])
+        return all(self.world.floor(pose[:2] + back * d, self.drops_seen) for d in BEHIND)
 
     def _struck(self, percept, hud):
         """Health lost with no enemy in the picture: one stands beside or behind, so turn to find it.
@@ -180,7 +190,7 @@ class Pilot:
         self.struck_health = health
         if before is None or health >= before:
             return
-        since, self.struck = self.t - self.struck, self.t
+        since, self.struck = self.drawn - self.struck, self.drawn
         if before - health in SCALDS and STRUCK_EVERY[0] <= since <= STRUCK_EVERY[1]:
             self.turn_round = self.t  # the floor, not an enemy: walk on
         elif self.t >= self.turn_round and not any(o["cls"] < 5 and o["depth"] < 200 for o in percept["objects"]):

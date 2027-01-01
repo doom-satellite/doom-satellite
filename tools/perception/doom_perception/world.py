@@ -156,6 +156,15 @@ class World:
         near = (slice(c[0] - 3, c[0] + 4), slice(c[1] - 3, c[1] + 4))
         return bool(((self.slime[near] > 0.5) | (self.fall[near] > 0.5)).any())
 
+    def floor(self, xy, drops_seen):
+        """Is this place floor the player can step back onto: walked over, or seen with no drop before it, and not slime? Floor below a
+        ledge is seen as open too, so seeing counts only with a network that reports drops."""
+        if not self.holds(xy):
+            return False
+        c = tuple(self.cell(xy))
+        walked = self.visited[c[0] - 1 : c[0] + 2, c[1] - 1 : c[1] + 2].any()
+        return bool((walked or (drops_seen and self.odds[c] < -0.4 and self.fall[c] <= 0.5)) and self.slime[c] <= 0.5)
+
     def wet(self, xy):
         """The floor at this place is known to be slime, whatever the picture showed."""
         self.mark(self.slime, xy, 1, 3.0)

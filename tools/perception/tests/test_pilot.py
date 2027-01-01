@@ -67,7 +67,7 @@ class PilotKeys(unittest.TestCase):
         # Ten losses of health in 352 pictures. A floor's amount at a floor's beat: the first loss begins a turn, the second ends it, and
         # no other begins. Off the beat, another amount, or a blow: one turn after another.
         floor = ((10, 32, 1, 32), (5, 34, 1, 34), (20, 24, 1, 24), (4, 28, 1, 28))
-        for lost, every, turns, turning in (*floor, (10, 23, 3, 225), (10, 35, 4, 228), (12, 32, 4, 258), (24, 32, 4, 258)):
+        for lost, every, turns, turning in (*floor, (10, 23, 3, 225), (10, 37, 3, 225), (12, 32, 4, 258), (24, 32, 4, 258)):
             p, health, begun, turned = pilot.Pilot((0.0, 0.0, 0.0), close_foes=True), 300, set(), 0
             p.step((0.0, 0.0, 0.0), view(400.0), dict(health=health, ammo=50, armor=0))
             for i in range(1, 353):
@@ -77,11 +77,41 @@ class PilotKeys(unittest.TestCase):
                 begun.add(p.turn_round if p.turn_round > p.t else 0)
             self.assertEqual((len(begun - {0}), turned), (turns, turning), (lost, every))
 
+    def test_a_slow_player_still_knows_a_damaging_floor_by_its_beat(self):
+        # The floor hurts every 32 pictures of the game, whether the player saw one in two or one in three of them.
+        for saw_one_in in (1, 2, 3):
+            p, health, begun = pilot.Pilot((0.0, 0.0, 0.0), close_foes=True), 300, set()
+            for drawn in range(0, 352, saw_one_in):
+                health -= 10 * sum(i % 32 == 0 for i in range(max(drawn - saw_one_in, 0) + 1, drawn + 1))
+                p.step((0.0, 0.0, 0.0), view(400.0), dict(health=health, ammo=50, armor=0), saw_one_in)
+                begun.add(p.turn_round if p.turn_round > p.t else 0)
+            self.assertEqual(len(begun - {0}), 1, saw_one_in)
+
     def test_backs_away_from_an_enemy_close_by_unless_the_fist_is_out(self):
         foe, hud = dict(cls=0, depth=60.0, x=159.5, width=40.0), dict(health=100, ammo=50, armor=0)
-        for depth, ammo, backs in ((60.0, 50, True), (150.0, 50, False), (60.0, None, False)):
+        for depth, ammo, behind, drops, backs in (
+            (60.0, 50, "walked", False, True),
+            (150.0, 50, "walked", False, False),
+            (60.0, None, "walked", False, False),
+            (60.0, 50, "unknown", True, False),
+            (60.0, 50, "seen", True, True),
+            (60.0, 50, "seen", False, False),  # a network that reports no drops: the floor seen may lie below a ledge
+            (60.0, 50, "drop", True, False),
+            (60.0, 50, "slime", False, False),
+        ):
             p = pilot.Pilot((0.0, 0.0, 0.0), close_foes=True)
-            keys = [p.step((0.0, 0.0, 0.0), view(400.0, [{**foe, "depth": depth}]), {**hud, "ammo": ammo}) for _ in range(40)]
+            if behind in ("seen", "drop"):
+                p.world.mark(p.world.odds, (-80.0, 0.0), 6, -3.0)
+            if behind in ("walked", "slime"):
+                p.world.mark(p.world.visited, (-80.0, 0.0), 6)
+            if behind == "drop":
+                p.world.mark(p.world.fall, (-48.0, 0.0), 0, 1.0)
+            if behind == "slime":
+                p.world.mark(p.world.slime, (-24.0, 0.0), 0, 1.0)
+            keys = []
+            for _ in range(40):  # it gets somewhere when it backs away, or it would take the floor behind for a wall
+                pose = (-2.0 * sum(env.DOWN in k for k in keys), 0.0, 0.0)
+                keys.append(p.step(pose, {**view(400.0, [{**foe, "depth": depth}]), **({"slime": np.zeros((50, len(COLUMN_X))), "drop": np.zeros(len(COLUMN_X))} if drops else {})}, {**hud, "ammo": ammo}))
             self.assertEqual(all(env.DOWN in k for k in keys[20:]), backs)
             self.assertEqual(any(env.DOWN in k for k in keys[20:]), backs)
 

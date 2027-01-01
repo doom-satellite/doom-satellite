@@ -77,9 +77,9 @@ def fly(job):
         numbers = hud.read(env.pixels)
         if locate:
             pilot.delay = locate.delay
-        keys, gap = wiggle(len(log)) if locate else None, 1
+        keys, drawn, gap = wiggle(len(log)) if locate else None, gap, 1
         if keys is None:
-            keys = pilot.step(pose, percept, numbers)
+            keys = pilot.step(pose, percept, numbers, drawn)
         log.append((s.x, s.y, s.angle, *pose, s.health, s.ammo, s.kills, s.leveltime, sum(1 << (k & 15) for k in keys), s.keys, s.z, s.sector_special,
                     pilot.world.slime[tuple(pilot.world.cell(pose[:2]))], KINDS.index(pilot.goal_kind), *(pilot.goal if pilot.goal is not None else (0, 0))))  # fmt: skip
         if a.record:

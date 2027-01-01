@@ -226,7 +226,7 @@ def main():
             pilot.delay = where.delay
             want = wiggle(where.frame - 1)
             if want is None:
-                want = pilot.step(pose, facts, numbers) if numbers["health"] else set()
+                want = pilot.step(pose, facts, numbers, min(gap, MAX_GAP)) if numbers["health"] else set()
             where.sent(want, after=int((time.monotonic() - t) * 30))  # the game went on while this picture was worked on
             keys.hold(want)
             if pilot.lost:
