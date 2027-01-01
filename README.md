@@ -134,12 +134,12 @@ The coprocessor terminates the `Svc.GenericHub` UDP link over the Teensy's Ether
 coprocessor 192.168.11.2, ports 50555/50556; see `DoomSatellite/DoomCoprocessor/Main.cpp -h`). Native build:
 
 ```bash
-fprime-util generate native && fprime-util build native --target fprime_py -j"$(nproc)"
+fprime-util generate native -f && fprime-util build native --target fprime_py -j"$(nproc)"
 python3 build-artifacts/python/fsw_main.py -a <teensy address> -f 127.0.0.1:50600   # runs under Python (fprime-python)
 ```
 
-The Python files reach `build-artifacts/python` only when `fprime_py` is linked anew. After a pull, or after changing a `.py` file, remove
-the old one before building: `rm -f build-fprime-automatic-native/lib/Linux/fprime_py*.so`. Then
+The Python files reach `build-artifacts/python` only when `fprime_py` is linked anew. The commands above always do that. To skip
+`generate` after a pull or a changed `.py` file, remove the old one before building: `rm -f build-fprime-automatic-native/lib/Linux/fprime_py*.so`. Then
 `cmp DoomSatellite/DoomCoprocessor/fsw_main.py build-artifacts/python/fsw_main.py` prints nothing.
 
 DoomFlight packs a copy of every downsampled frame and palette for the hub (`frameRepeater` → `frameAdapter` →
