@@ -19,6 +19,7 @@ def main():
     p.add_argument("--frames-to", default="127.0.0.1:50600")
     p.add_argument("--keys-on", default="127.0.0.1:50602")
     p.add_argument("--demo", action="store_true", help="start in the demo loop, as the Teensy does, and wait for a new game")
+    p.add_argument("--levels", type=int, default=1, help="go on until this many levels are finished")
     p.add_argument("--seconds", type=float, default=300)
     a = p.parse_args()
     env, pal, to = DoomEnv(a.wad, 0 if a.demo else 1, a.map, a.skill), palette(a.wad), address(a.frames_to)
@@ -29,6 +30,7 @@ def main():
     for _ in range(50):
         env.step(labels=False)
     due, result, begun, left = time.monotonic(), dict(result="time"), not a.demo, AFTER
+    finished, was_in = 0, True
     for seq in range(int(a.seconds * 30)):
         try:
             while True:
@@ -42,7 +44,9 @@ def main():
             pass
         s = env.step(labels=False)
         begun = begun or bool(s.playing)
-        if left < AFTER or begun and (s.dead or not s.in_level or s.map != a.map):
+        finished += begun and was_in and not s.in_level
+        was_in = bool(s.in_level)
+        if left < AFTER or begun and (s.dead or finished >= a.levels):
             if left == AFTER:
                 result = dict(result="dead" if s.dead else "exit", seconds=round(seq / 30, 1))
             left -= 1
@@ -52,7 +56,7 @@ def main():
             out.sendto(d, to)
         due += 1 / 30
         time.sleep(max(0, due - time.monotonic()))
-    print(json.dumps(result))
+    print(json.dumps(dict(result, finished=finished, map=s.map)))
 
 
 if __name__ == "__main__":
