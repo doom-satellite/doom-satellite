@@ -129,12 +129,12 @@ to these: 5 of 96 finished without the close-enemy rule (59 died) and 7 of 96 wi
 The close-enemy rule is for Chex Quest only (`close_foes` in `games.py`; DOOM's pilot never runs it). Chex's common enemies strike only
 from close by, and most deaths came from one standing beside or behind the player, outside the picture. So after losing health with no
 enemy in view the pilot turns for up to 75 pictures (2.5 s at 30 a second) to find it, and it backs away while shooting at an enemy
-nearer than 96 units. The rule cuts deaths by almost half and adds few finishes: the flights it saves mostly run out of time instead.
+nearer than 96 units. The rule cuts deaths by about 40% (43% in these flights, 36% in a reviewer's) and adds few finishes: the flights it saves mostly run out of time instead.
 That is shown on E1M1 only; a reviewer's 16 flights from the start of each of E1M2 to E1M5, on engine truth, had 27 deaths without the
-rule and 26 with. A damaging floor takes health too, so a loss of a floor's amount at a floor's beat (24 to 36 pictures of the game after the
+rule and 26 with (flown on `bc0aef5`, before the key and door rules and the floor check). A damaging floor takes health too, so a loss of a floor's amount at a floor's beat (24 to 36 pictures of the game after the
 last, counted whether the player saw them or not) starts no turn. It backs away only over floor it has walked, or has seen with no drop before
 it when the network reports drops (`net_chex.pt` does not), and never into slime. E1M1 has no such floor; put at 120 spots on E1M5's damaging floor with 100 health for 30 s, on engine truth, 78 died
-without the rule, 75 with it, and 100 with the rule before it had this check. With every second picture missed, 83 died without the rule and
+without the rule, 75 with it, and 100 (73 without the rule in that run) with the rule before it had this check. With every second picture missed, 83 died without the rule and
 85 with it; counting only the pictures the player saw, 103 died with it.
 
 What holds it back on E1M1, measured with the engine's truth beside the flight: the player loses its place on the map (median 83 units
