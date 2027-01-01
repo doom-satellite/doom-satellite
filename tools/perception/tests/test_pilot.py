@@ -316,12 +316,19 @@ class Map(unittest.TestCase):
         self.assertGreaterEqual(len(hits), 3)
         for gap in np.diff(hits):
             self.assertTrue(pilot.SCALD_EVERY[0] <= gap <= pilot.SCALD_EVERY[1], gap)
-        for lost in (0, 2):  # with every picture, and with two lost between hits
+        for keep in (1, 2, 3, 5):  # a player that handles every picture, every second one, and slower still
+            p, last = pilot.Pilot((0.0, 0.0, 0.0)), -1
+            for i in range(keep - 1, hits[1] + keep, keep):
+                p.step((0.0, 0.0, 0.0), view(), dict(health=health[i], ammo=50, armor=0), i - last)
+                last = i
+            self.assertGreater(p.world.slime[tuple(p.world.cell((0.0, 0.0)))], 0.5, keep)
+
+    def test_the_beat_is_counted_in_pictures_the_game_drew_not_in_those_the_player_handled(self):
+        for frames, slime in ((1, False), (2, True), (3, False)):  # 16 pictures handled are 16, 32 or 48 drawn
             p = pilot.Pilot((0.0, 0.0, 0.0))
-            for i, h in enumerate(health[: hits[1] + 1]):
-                if not (lost and hits[0] < i <= hits[0] + lost):
-                    p.step((0.0, 0.0, 0.0), view(), dict(health=h, ammo=50, armor=0))
-            self.assertGreater(p.world.slime[tuple(p.world.cell((0.0, 0.0)))], 0.5)
+            for health in [100] * 5 + [95] * 16 + [90]:
+                p.step((0.0, 0.0, 0.0), view(), dict(health=health, ammo=50, armor=0), frames)
+            self.assertEqual(p.world.slime[tuple(p.world.cell((0.0, 0.0)))] > 0.5, slime, frames)
 
     def test_one_such_loss_is_enough_where_slime_has_been_seen_close_by(self):
         p = pilot.Pilot((0.0, 0.0, 0.0))

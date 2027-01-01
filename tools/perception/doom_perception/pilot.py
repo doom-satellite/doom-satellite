@@ -16,9 +16,9 @@ DOUBT = 16.0  # map units by which a barrel may be closer than it seems
 FIST = 64.0  # reach of a punch
 CENTRE = slice(COLUMNS // 2 - 4, COLUMNS // 2 + 4)
 FLOORS, FOES, FOE_GONE = (5, 10, 20), (0, 1, 2, 3, 4, 6), 60  # what the game's damaging floors take at once (skills 2 to 5)
-# A damaging floor hurts every 32 tics. The stand-in engine runs one tic a picture, so that is 32 pictures; at 35 tics a second it
-# would be 27 or 28. One or two pictures may have been lost.
-SCALD_EVERY = (24, 34)
+# Pictures the game drew between two losses to a damaging floor. It hurts every 32 tics: the stand-in engine runs one tic a picture,
+# which makes 32; at 35 tics a second it would be 27 or 28.
+SCALD_EVERY = (24, 36)
 SLIME_CHECKED = 40  # points of the route looked at for slime each frame
 PEEK_FROM, PEEK_AT, PEEK_FRAMES, CREEP = 110.0, 26.0, 20, 5  # creep from this far off a drop to this close, look this long; one step in CREEP frames
 PEEKED_APART, MAX_PEEKED = 64.0, 32
@@ -64,14 +64,16 @@ class Pilot:
         self.lost = False  # the believed position is off the map
         self.dodging = 0  # frames spent getting a barrel out of the line of fire
         self.stuck_doors = []  # where a door did not open
+        self.drawn = 0  # pictures the game has drawn, seen or not: a slow player misses some, and the game keeps its own beat
         self.health, self.armour, self.foe_seen, self.scalded = None, None, -FOE_GONE, -SCALD_EVERY[1] - 1
         self.peeked, self.looking = [], 0
         self.slime_known = False  # the route ahead is already known to cross slime
         self.through = None  # a door just opened: where from, which way, how far, and when to stop waiting for it
 
-    def step(self, pose, percept, hud):
-        """One frame. Returns the set of keys to hold."""
+    def step(self, pose, percept, hud, frames=1):
+        """One frame, the last of `frames` that the game drew since the one before. Returns the set of keys to hold."""
         self.t += 1
+        self.drawn += frames
         if not (np.isfinite(pose).all() and self.world.holds(pose[:2])):
             self.lost = True
             return set()
@@ -229,7 +231,7 @@ class Pilot:
             return
         self.health = health
         if before is not None and floor_took(before - health, armour, self.armour) and self.t - self.foe_seen > FOE_GONE:
-            since, self.scalded = self.t - self.scalded, self.t
+            since, self.scalded = self.drawn - self.scalded, self.drawn
             if SCALD_EVERY[0] <= since <= SCALD_EVERY[1] or self.world.slime_near(self.track[-1]):
                 self.world.wet(self.track[-1])
 
