@@ -2,3 +2,6 @@ build/
 .savegame/
 data/
 .default.cfg
+venv/
+*.wad
+*.deh

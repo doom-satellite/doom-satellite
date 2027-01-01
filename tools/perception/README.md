@@ -12,13 +12,15 @@ a stand-in for the Teensy, not on the Teensy itself.
 Runs on the Jetson (or any Linux computer) next to `DoomCoprocessor`. The Teensy needs the `DoomFlight` firmware of this tree, which
 sends the full-frame stream. Nothing has to be compiled for the player itself.
 
-1. Set up the player, once. `doom1.wad` is the shareware WAD, the same one the Teensy runs.
+1. Set up the player and fetch the shareware WAD, the same one the Teensy runs, once. Needs Python 3.10 or newer.
 
    ```bash
    cd tools/perception
    python3 -m venv venv && . venv/bin/activate
    pip install -r requirements.txt --extra-index-url https://download.pytorch.org/whl/cpu
    python -m unittest discover -s tests -t .       # needs no Teensy and no WAD
+   pip install "git+https://github.com/LeStarch/fprime-stress#subdirectory=tools/fprime-get-doom"
+   fprime-get-doom -o doom1.wad
    ```
 
 2. Build and start the coprocessor in another terminal, from the top of the checkout (see section 6 of the top `README.md`). It takes
@@ -37,7 +39,10 @@ sends the full-frame stream. Nothing has to be compiled for the player itself.
 
 4. Stop the player with Ctrl-C before stopping the coprocessor.
 
-To try it without a Teensy, use the two commands at the end of "Fly" below.
+To try it without a Teensy, do "Setup for the Linux engine" below and then run the last two commands of "Fly".
+
+In the last review's live runs on Linux it finished E1M1 in 7 of 9, five of them within four minutes. A computer that takes much more than 33 ms per
+picture (`ms_median` in the result line) will finish less often. To play Chex Quest, see the next section.
 
 `play` uses the trained network in `doom_perception/net.pt`; `--weights` picks another. It reads the WAD only for the palette and
 the status bar digits. Without `--new-game`, the player must be standing untouched at the start of a level. To watch, add
