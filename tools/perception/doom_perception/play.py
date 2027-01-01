@@ -253,6 +253,7 @@ def main():
                     break
                 where = pilot = last = None  # a new map, from the start; the key delay is measured again
                 had.clear()
+                dead = False  # melting digits can read 0 too
                 over, result, heard = 0, "stopped", time.monotonic()
                 continue
             if log:
