@@ -15,8 +15,10 @@ BARREL, BLAST = 5, 128.0  # object class, and the damage of a barrel exploding r
 DOUBT = 16.0  # map units by which a barrel may be closer than it seems
 FIST = 64.0  # reach of a punch
 CENTRE = slice(COLUMNS // 2 - 4, COLUMNS // 2 + 4)
-SCALDS, FOES, FOE_GONE = (4, 5, 7, 10, 14, 20), (0, 1, 2, 3, 4, 6), 60  # health a damaging floor takes at once, with and without armour
-SCALD_EVERY = (24, 30)  # a damaging floor hurts every 32 tics, which is 27 or 28 pictures; one or two may have been lost
+FLOORS, FOES, FOE_GONE = (5, 10, 20), (0, 1, 2, 3, 4, 6), 60  # what the game's damaging floors take at once (skills 2 to 5)
+# A damaging floor hurts every 32 tics. The stand-in engine runs one tic a picture, so that is 32 pictures; at 35 tics a second it
+# would be 27 or 28. One or two pictures may have been lost.
+SCALD_EVERY = (24, 34)
 SLIME_CHECKED = 40  # points of the route looked at for slime each frame
 PEEK_FROM, PEEK_AT, PEEK_FRAMES, CREEP = 110.0, 26.0, 20, 5  # creep from this far off a drop to this close, look this long; one step in CREEP frames
 PEEKED_APART, MAX_PEEKED = 64.0, 32
@@ -25,6 +27,21 @@ REACH = 48  # press Use this close; the engine reaches 64, but distances are rea
 
 def wrap(a):
     return (a + np.pi) % (2 * np.pi) - np.pi
+
+
+def floor_took(health, armour, armour_now):
+    """Could a damaging floor have taken this much health at once? Armour, read before and after, takes a share of the blow.
+
+    The game's rule: green armour saves a third of the damage and blue armour half, rounded down, or all the armour that is left if
+    that is less. Which armour is worn does not show in the picture, so both are allowed. Unread armour is taken to have held.
+    """
+    if armour is None or armour_now is None:
+        return any(health == took - took // share for took in FLOORS for share in (1000, 3, 2))
+    return any(
+        health == took - saved and armour - armour_now == saved
+        for took in FLOORS
+        for saved in {min(took // 3, armour), min(took // 2, armour)}
+    )
 
 
 class Pilot:
@@ -47,7 +64,7 @@ class Pilot:
         self.lost = False  # the believed position is off the map
         self.dodging = 0  # frames spent getting a barrel out of the line of fire
         self.stuck_doors = []  # where a door did not open
-        self.health, self.foe_seen, self.scalded = None, -FOE_GONE, -SCALD_EVERY[1] - 1
+        self.health, self.armour, self.foe_seen, self.scalded = None, None, -FOE_GONE, -SCALD_EVERY[1] - 1
         self.peeked, self.looking = [], 0
         self.slime_known = False  # the route ahead is already known to cross slime
         self.through = None  # a door just opened: where from, which way, how far, and when to stop waiting for it
@@ -206,11 +223,12 @@ class Pilot:
         """
         if any(o["cls"] in FOES for o in percept["objects"]):
             self.foe_seen = self.t
-        health, before = hud.get("health"), self.health
+        health, before, armour = hud.get("health"), self.health, self.armour
+        self.armour = hud.get("armor")
         if health is None:
             return
         self.health = health
-        if before is not None and before - health in SCALDS and self.t - self.foe_seen > FOE_GONE:
+        if before is not None and floor_took(before - health, armour, self.armour) and self.t - self.foe_seen > FOE_GONE:
             since, self.scalded = self.t - self.scalded, self.t
             if SCALD_EVERY[0] <= since <= SCALD_EVERY[1] or self.world.slime_near(self.track[-1]):
                 self.world.wet(self.track[-1])

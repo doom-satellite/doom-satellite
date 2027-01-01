@@ -1,3 +1,5 @@
+import os
+import pathlib
 import unittest
 import unittest.mock
 from dataclasses import replace
@@ -9,6 +11,7 @@ from doom_perception.labels import COLUMN_X
 from doom_perception.localize import LATEST, Localizer, wiggle
 from doom_perception.world import CELL, DROWN, FALL, KEY_GONE, KEY_SIGHTINGS, MAX_KEYS, SHORE, SLIME, UNTRODDEN, N, World
 
+_LIB = pathlib.Path(env.__file__).parents[1] / "engine/build/libdoomenv.so"
 SAFE = {env.UP, env.DOWN, env.LEFT, env.RIGHT, env.STRAFE_L, env.STRAFE_R, env.USE, env.FIRE, env.SHIFT}
 
 
@@ -289,8 +292,36 @@ class Map(unittest.TestCase):
         self.assertLessEqual(p.world.slime[here], 0)
         for _ in range(27):
             p.step((0.0, 0.0, 0.0), view(), dict(health=82, ammo=50, armor=0))
-        p.step((0.0, 0.0, 0.0), view(), dict(health=77, ammo=50, armor=0))  # and again 28 pictures on: 32 tics
+        p.step((0.0, 0.0, 0.0), view(), dict(health=77, ammo=50, armor=0))  # and again 28 pictures on: 32 tics at 35 a second
         self.assertGreater(p.world.slime[here], 0.5)
+
+    def test_a_floor_s_blow_is_told_by_the_game_s_armour_rule(self):
+        for health, armour, now, floor in [
+            (5, 0, 0, True), (10, 0, 0, True), (20, 0, 0, True),  # no armour
+            (4, 50, 49, True), (7, 50, 47, True), (14, 50, 44, True),  # green armour saves a third
+            (3, 150, 148, True), (5, 150, 145, True), (10, 150, 140, True),  # blue armour saves half
+            (18, 2, 0, True), (17, 3, 0, True), (9, 1, 0, True),  # the last of the armour
+            (5, 50, 50, False), (4, 50, 50, False), (3, 0, 0, False), (14, 50, 40, False), (18, 50, 48, False), (8, 0, 0, False),
+            (3, None, None, True), (4, None, 50, True), (14, 50, None, True), (18, None, None, False), (6, None, None, False),
+        ]:
+            self.assertEqual(pilot.floor_took(health, armour, now), floor, (health, armour, now))
+
+    @unittest.skipUnless(os.environ.get("WAD") and _LIB.exists(), "set WAD to doom1.wad and build the engine")
+    def test_the_engine_s_own_damaging_floor_is_recognised_by_its_beat(self):
+        e = env.DoomEnv(os.environ["WAD"], monsters=False)
+        e.teleport(3054.0, -3176.0, 0.0)  # E1M1's slime pool
+        health = [e.step(labels=False).health for _ in range(150)]
+        self.assertEqual(e.state().sector_special, 7)
+        hits = [i for i in range(1, len(health)) if health[i] < health[i - 1]]
+        self.assertGreaterEqual(len(hits), 3)
+        for gap in np.diff(hits):
+            self.assertTrue(pilot.SCALD_EVERY[0] <= gap <= pilot.SCALD_EVERY[1], gap)
+        for lost in (0, 2):  # with every picture, and with two lost between hits
+            p = pilot.Pilot((0.0, 0.0, 0.0))
+            for i, h in enumerate(health[: hits[1] + 1]):
+                if not (lost and hits[0] < i <= hits[0] + lost):
+                    p.step((0.0, 0.0, 0.0), view(), dict(health=h, ammo=50, armor=0))
+            self.assertGreater(p.world.slime[tuple(p.world.cell((0.0, 0.0)))], 0.5)
 
     def test_one_such_loss_is_enough_where_slime_has_been_seen_close_by(self):
         p = pilot.Pilot((0.0, 0.0, 0.0))
