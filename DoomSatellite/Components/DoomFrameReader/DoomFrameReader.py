@@ -42,6 +42,9 @@ CHUNK_KIND_PIXELS = 0
 CHUNK_KIND_PALETTE = 1
 STREAM_DEFAULT_BIND = "0.0.0.0:50601"
 STREAM_STATUS_SECONDS = 10.0
+# After this long without a chunk the numbers of the frames before it mean nothing: the sender may have restarted
+# its count (a Teensy takes seconds to boot; a running stream sends 46 chunks every 33 ms)
+STREAM_QUIET_SECONDS = 0.5
 STREAM_LATE_WINDOW = 8  # chunks this far behind the current frame are stragglers; further back = sender restarted
 # The only frame FrameStreamer sends (Doom.FRAME_WIDTH x Doom.FRAME_HEIGHT) and its chunking: a datagram of at most
 # 1472 bytes, i.e. CHUNK_PAYLOAD_BYTES of pixels after the header, cut at multiples of that from offset 0
@@ -95,6 +98,7 @@ class DoomFrameReader(DoomFrameReaderBase):
         self.stream_bytes = 0
         self.stream_last_seq = None
         self.stream_current = None  # StreamFrame being reassembled
+        self.stream_heard = time.monotonic()  # arrival of the last chunk taken
         self.stream_window_start = time.monotonic()
         self.stream_window_frames = 0
         stream_bind = os.environ.get("DOOM_STREAM_BIND", STREAM_DEFAULT_BIND)
@@ -138,6 +142,15 @@ class DoomFrameReader(DoomFrameReaderBase):
         payload = data[CHUNK_HEADER.size:]
         self.stream_chunks += 1
         self.stream_bytes += len(data)
+        now = time.monotonic()
+        if now - self.stream_heard > STREAM_QUIET_SECONDS:
+            # A frame half received before the pause is not finished with chunks from after it, and chunks numbered
+            # just below the last frame are not taken for stragglers: a restarted sender starts again from 1
+            if self.stream_current is not None:
+                self.stream_incomplete += 1
+                self.stream_current = None
+            self.stream_last_seq = None
+        self.stream_heard = now
         current = self.stream_current
         if (current is None and self.stream_last_seq is not None
                 and (self.stream_last_seq - seq) & 0xFFFFFFFF < STREAM_LATE_WINDOW):
@@ -163,7 +176,6 @@ class DoomFrameReader(DoomFrameReaderBase):
             self._forward(FRAME_HEADER.pack(FRAME_MAGIC, current.seq, STREAM_WIDTH, STREAM_HEIGHT)
                           + bytes(current.pixels))
             self.stream_current = None
-            now = time.monotonic()
             if now - self.stream_window_start >= STREAM_STATUS_SECONDS:
                 fps = self.stream_window_frames / (now - self.stream_window_start)
                 print(f"frameStream: frames={self.stream_frames} incomplete={self.stream_incomplete} "

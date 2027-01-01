@@ -47,9 +47,18 @@ and 1.1 s after its last press datagram.
 One second is a compromise that prefers letting go: at 30 engine tics a second it is 30 tics of a key held after its
 sender died.
 
+### Orderly stop
+
+When the coprocessor is stopped with SIGTERM or SIGINT, `fsw_main.py` calls `DoomKeyBridge.stop()` after the rate
+groups have stopped and before the topology is torn down, so the ports and the hub link still work. The listener
+thread, which owns the held keys, sends the key-up of each, closes its socket and ends; `stop()` waits up to 1 s for
+it and then 0.1 s for the hub's UDP socket to send, which bounds the delay of a stop at 1.1 s. The time-out event is
+not raised for these releases.
+
 ### Not covered here
 
-The bridge cannot release anything when its own process, the coprocessor or the link to DoomFlight is lost; the keys
+The bridge cannot release anything when its own process is killed (SIGKILL, a crash), or the coprocessor's host or
+the link to DoomFlight is lost; the keys
 held in the engine at that moment stay down until a bridge comes back and a sender releases them. Covering that needs
 the check on DoomFlight.
 

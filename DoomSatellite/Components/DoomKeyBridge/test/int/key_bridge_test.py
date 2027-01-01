@@ -11,6 +11,7 @@ DOOM_COPROCESSOR_MAIN names fsw_main.py when it is not under build-artifacts/pyt
 """
 import os
 import pathlib
+import signal
 import socket
 import struct
 import subprocess
@@ -232,3 +233,37 @@ def test_time_out_can_be_set():
         assert 0.3 <= [when for when, kind, _ in seen if kind == "up"][0] - pressed <= 0.3 + CHECK_SECONDS + 0.1
     finally:
         running.close()
+
+
+@pytest.mark.parametrize("stop", [signal.SIGTERM, signal.SIGINT])
+def test_orderly_stop_releases_the_held_keys(bridge, stop):
+    """The coprocessor is stopped while two keys are held: both key-ups leave over the hub before it is torn down"""
+    bridge.send(1, FORWARD)
+    bridge.send(1, FIRE)
+    assert sorted(calls(bridge.collect(0.3))) == sorted([("down", FORWARD), ("down", FIRE)])
+    bridge.process.send_signal(stop)
+    stopped_at = time.monotonic()
+    seen = bridge.collect(0.9)  # less than the key time-out: these are not time-out releases
+    assert sorted(calls(seen)) == sorted([("up", FORWARD), ("up", FIRE)])
+    assert bridge.process.wait(timeout=10) == 0
+    assert time.monotonic() - stopped_at < 5
+    assert "2 held key(s) released" in bridge.process.stdout.read()
+
+
+@pytest.mark.parametrize("stop", [signal.SIGTERM, signal.SIGINT])
+def test_exit_is_clean(stop):
+    """Ten stops with each signal, half of them with a key held: exit status 0 every time, no crash in a destructor"""
+    if not FSW_MAIN.exists():
+        pytest.skip(f"{FSW_MAIN} not built")
+    statuses = []
+    for run in range(10):
+        running = Bridge()
+        try:
+            if run % 2:
+                running.send(1, FORWARD)
+            time.sleep(0.5)
+            running.process.send_signal(stop)
+            statuses.append(running.process.wait(timeout=10))
+        finally:
+            running.close()
+    assert statuses == [0] * 10
