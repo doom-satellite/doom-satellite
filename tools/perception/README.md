@@ -32,7 +32,7 @@ sends the full-frame stream. Nothing has to be compiled for the player itself.
 
    ```bash
    python -m doom_perception.play --wad doom1.wad --watch-only    # Ctrl-C after a few seconds; prints how many frames it read
-   python -m doom_perception.play --wad doom1.wad --new-game      # starts E1M1 through the menus and plays it
+   python -m doom_perception.play --wad doom1.wad --new-game      # starts E1M1 through the menus and plays on, level after level
    ```
 
 4. Stop the player with Ctrl-C before stopping the coprocessor.
@@ -46,15 +46,18 @@ the status bar digits. Without `--new-game`, the player must be standing untouch
 With `--new-game` it checks that the level really started before it plays, because DOOM's own demos look the same. It then turns to and
 fro for three seconds to measure how late its keys take effect.
 
+When a level is finished it presses Use, up to 20 times a second apart, to get past the score and "entering" screens, and plays on from
+an empty map once the status bar is back with no more health or bullets than before and the view waits for a key. If that never
+happens, as after E1M8 or with a menu open, it stops with `no next level`. `--one-level` stops after the first level instead.
+
 It releases every key when no frame arrives for half a second, and when it stops: on Ctrl-C or a normal `kill`, after `--give-up`
-seconds without a frame (30), when the game restarts, when the player dies, or when the level is finished. It repeats the press of a
+seconds without a frame (30), when the game restarts, when the player dies, or when no level follows a finished one. It repeats the press of a
 held key four times a second and every other key's release about once a second, so a lost datagram is put right. If the player is killed
 with `kill -9`, `DoomKeyBridge` releases its keys after a second. Keys can still stay down if the coprocessor itself is killed or
 crashes, or the link to the Teensy is lost; then reset the Teensy.
 
-It ends with one line of results: `level finished`, `died`, `no frames`, `lost` (it no longer knows where it is), `game restarted` or
-`stopped`. If it says "the level did not start", run it again. After a finish the game waits on the score screen; `--new-game` starts
-E1M1 again. `ms_p95` above 33 means it could not keep up with every frame.
+It ends with one line of results: `no next level`, `level finished` (with `--one-level`), `died`, `no frames`, `lost` (it no longer knows where it is), `game restarted` or
+`stopped`. If it says "the level did not start", run it again. `finished` is the number of levels finished. `--new-game` starts E1M1 again. `ms_p95` above 33 means it could not keep up with every frame.
 
 ## Play Chex Quest
 
@@ -172,7 +175,7 @@ python -m doom_perception.evaluate --data chex/test --wad $CHEX --weights chex/n
 python -m doom_perception.fly --wad $WAD --weights --seeds 12 --seconds 240
 
 # the live player against a stand-in for the Teensy, starting from the demo loop
-python -m doom_perception.standin --wad $WAD --demo &
+python -m doom_perception.standin --wad $WAD --demo &                # `--levels 2` goes on until two levels are finished
 python -m doom_perception.play --wad $WAD --new-game
 ```
 

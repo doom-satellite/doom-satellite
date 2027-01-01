@@ -24,6 +24,7 @@ REPEAT = 3  # frames between repeated releases; the engine reads one per tic, so
 HELD = 0.25  # seconds between repeats of a held key; DoomKeyBridge lets go of a key it has not heard about for 1 s
 STOPS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT, signal.SIGTSTP)  # Ctrl-Z too: a paused player would hold its keys
 MAX_GAP = 90  # frames of movement worth working out after a dropout; the keys were let go long before
+SCREENS = 20  # presses of Use, a second apart, given to the score and "entering" screens; three are enough when none is lost
 
 
 class Keys:
@@ -88,8 +89,35 @@ def tap(keys, frames, key):
         wait(frames, seconds)
 
 
-def level_started(keys, frames, hud):
-    """Full health, the first 50 bullets, a view that stands still until a key is pressed, moves then, and stands still again. A demo does not wait for keys."""
+def next_level(keys, frames, hud, had):
+    """Get from a finished level into the next one. `had` is the last status bar read in the finished one.
+
+    Use takes the score and "entering" screens on, and does nothing to speak of if the level has begun already. After the
+    last level of an episode comes a text with no level behind it, and an open menu swallows Use: both run out of tries.
+    """
+    restarts = frames.restarts
+    for _ in range(SCREENS):
+        tap(keys, frames, USE)
+        frame = wait(frames, 0.35)
+        if frames.restarts != restarts:
+            return "game restarted"
+        if frame is not None and hud.read(frame)["health"]:
+            break
+    else:
+        return "no next level"
+    started = level_started(keys, frames, hud, had)
+    return "game restarted" if frames.restarts != restarts else "started" if started else "no next level"
+
+
+def carried(numbers, had):
+    """Whether this status bar can follow `had` into a new level, where health and bullets are what they were. A picture or two may
+    have been lost at the end, so less is believed and more is not: more is what one of DOOM's demos would show."""
+    return bool(numbers["health"]) and numbers["health"] <= (had["health"] or 0) and (numbers["ammo"] or 0) <= (had["ammo"] or 0)
+
+
+def level_started(keys, frames, hud, had=None):
+    """Full health and the first 50 bullets, or after a level what was `had` there; a view that stands still until a key is pressed,
+    moves then, and stands still again. A demo does not wait for keys."""
     wait(frames, 2.5)
     views = [wait(frames, 0.5) for _ in range(4)]
     tap(keys, frames, STRAFE_L)
@@ -100,7 +128,8 @@ def level_started(keys, frames, hud):
         return False
     numbers = hud.read(views[-1])
     *before, moved, settled = [(a[:VIEW_H] != b[:VIEW_H]).mean() for a, b in [*zip(views, views[1:]), after]]
-    return (numbers["health"], numbers["ammo"]) == (100, 50) and max(*before, settled) < 0.1 and moved > 0.2
+    fresh = (numbers["health"], numbers["ammo"]) == (100, 50) if had is None else carried(numbers, had)
+    return fresh and max(*before, settled) < 0.1 and moved > 0.2
 
 
 def wait(frames, seconds):
@@ -136,7 +165,8 @@ def main():
     p.add_argument("--frames-on", default="127.0.0.1:50600", help="where DoomFrameReader forwards frames; 0.0.0.0:50601 takes them straight from the Teensy")
     p.add_argument("--keys-to", default="127.0.0.1:50602")
     p.add_argument("--copy-to", help="also forward every frame to this host:port, for doom-satellite-view")
-    p.add_argument("--new-game", action="store_true", help="first start E1M1 at normal skill through the menus")
+    p.add_argument("--new-game", action="store_true", help="first start E1M1 at normal skill through the menus, and go on to the next level after each")
+    p.add_argument("--one-level", action="store_true", help="stop when the level is finished")
     p.add_argument("--watch-only", action="store_true", help="never send a key")
     p.add_argument("--give-up", type=float, default=30, help="stop after this many seconds without a frame")
     p.add_argument("--log", help="write one JSON line per frame: what was seen, and the ms spent on seeing, positioning and piloting")
@@ -148,6 +178,7 @@ def main():
     where = pilot = None
     log = open(a.log, "w", buffering=1) if a.log else None
     spent, last, skipped, over, result = deque(maxlen=100_000), None, 0, 0, "stopped"
+    finished, had = 0, None  # levels finished, and the last status bar read in this one
     begun = heard = time.monotonic()
     try:
         for s in STOPS:
@@ -191,15 +222,23 @@ def main():
             if pilot.lost:
                 result = "lost"
                 break
-            over = 0 if numbers["health"] else over + 1
+            over, had = (0, numbers) if numbers["health"] else (over + 1, had)
             last = seq
             done = time.monotonic()
             spent.append(done - t)
             if over > 60:  # dead, or the status bar is gone because the level is finished
                 result = "died" if numbers["health"] == 0 else "level finished" if a.new_game else "status bar gone"
-                break
+                finished += result == "level finished"
+                if result != "level finished" or a.one_level or had is None:
+                    break
+                result = next_level(keys, frames, hud, had)
+                if result != "started":
+                    break
+                where = pilot = last = had = None  # a new map, from the start; the key delay is measured again
+                over, result, heard = 0, "stopped", time.monotonic()
+                continue
             if log:
-                log.write(json.dumps(dict(seq=seq, pose=[round(float(v), 2) for v in pose], hud=numbers, goal=pilot.goal_kind,
+                log.write(json.dumps(dict(seq=seq, level=finished + 1, pose=[round(float(v), 2) for v in pose], hud=numbers, goal=pilot.goal_kind,
                                           ms=[round(1000 * v, 1) for v in (seen - t, placed - seen, done - placed)],
                                           objects=[{k: round(float(v), 2) for k, v in o.items()} for o in facts["objects"]])) + "\n")  # fmt: skip
     except KeyboardInterrupt:
@@ -211,7 +250,7 @@ def main():
     if not spent:
         raise SystemExit(f"no frames on {a.frames_on}")
     ms = np.array(spent) * 1000
-    print(json.dumps(dict(result=result, seconds=round(heard - begun, 1), frames=len(ms), skipped=skipped, ms_median=round(float(np.median(ms)), 1), ms_p95=round(float(np.percentile(ms, 95)), 1))))
+    print(json.dumps(dict(result=result, finished=finished, seconds=round(heard - begun, 1), frames=len(ms), skipped=skipped, ms_median=round(float(np.median(ms)), 1), ms_p95=round(float(np.percentile(ms, 95)), 1))))
 
 
 if __name__ == "__main__":

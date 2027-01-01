@@ -33,6 +33,11 @@ class Frames(unittest.TestCase):
         got = self.feed(reversed(list(chunks(7, picture(1)))))
         np.testing.assert_array_equal(got[0][1], picture(1))
 
+    def test_restarts_are_counted(self):
+        for seq in (500, 501, 1, 2, 3, 2000, 2001):  # a restart, then a long jump ahead, each believed at its second frame
+            self.feed(chunks(seq, picture(1)))
+        self.assertEqual((self.input.restarts, self.input.last), (1, 2001))
+
     def test_repeated_chunk_does_not_hide_a_missing_one(self):
         parts = list(chunks(7, picture(1)))
         self.assertEqual(self.feed([parts[0], *parts[:-2], parts[-1]]), [])

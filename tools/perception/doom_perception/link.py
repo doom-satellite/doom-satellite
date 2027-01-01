@@ -49,6 +49,7 @@ class FrameInput:
         self.copy_to = address(copy_to) if copy_to else None
         self.seq, self.data, self.got = None, None, None  # the frame being put together from chunks
         self.last = self.odd = None  # the last frame handed on, and the last one refused as out of sequence
+        self.restarts = 0  # times the sequence went back, which a sender does when it starts again
 
     def _receive(self):
         d = self.sock.recv(65535)
@@ -84,6 +85,7 @@ class FrameInput:
         if not 0 < step <= JUMP and (self.odd is None or not 0 < ahead(seq, self.odd) <= LATE):
             self.odd = seq
             return None
+        self.restarts += step <= 0
         self.last, self.odd = seq, None
         return seq, frame
 
