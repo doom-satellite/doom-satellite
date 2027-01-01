@@ -9,13 +9,16 @@ in DoomSatellite/DoomCoprocessor, `cmake --build build-fprime-automatic-native -
     pytest DoomSatellite/Components/DoomKeyBridge/test/int/key_bridge_test.py
 DOOM_COPROCESSOR_MAIN names fsw_main.py when it is not under build-artifacts/python.
 """
+import fcntl
 import os
 import pathlib
+import pty
 import signal
 import socket
 import struct
 import subprocess
 import sys
+import termios
 import time
 
 import pytest
@@ -44,7 +47,9 @@ RELEASE_WINDOW = (KEY_TIMEOUT_SECONDS, KEY_TIMEOUT_SECONDS + CHECK_SECONDS + 0.1
 class Bridge:
     """A running DoomCoprocessor, its key port and the hub datagrams it sends"""
 
-    def __init__(self, timeout=None):
+    def __init__(self, timeout=None, ignore=(), terminal=False):
+        """`ignore`: signals ignored when the coprocessor starts, as under nohup. `terminal`: it runs as the leader of
+        its own session on a pseudo-terminal, which hang_up() takes away"""
         self.hub = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.hub.bind(("127.0.0.1", 0))
         self.keys = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -57,11 +62,24 @@ class Bridge:
             probe.close()
         self.key_address = ("127.0.0.1", ports[1])
         self.up = set()  # codes whose last hub call was a key-up
+        self.terminal, slave = pty.openpty() if terminal else (None, None)
+
+        def start():
+            for signum in ignore:
+                signal.signal(signum, signal.SIG_IGN)
+            if terminal:
+                os.setsid()
+                fcntl.ioctl(0, termios.TIOCSCTTY, 0)  # the controlling terminal: its end is a SIGHUP to this process
+
         self.process = subprocess.Popen(
             [sys.executable, str(FSW_MAIN), "-a", "127.0.0.1", "-p", str(self.hub.getsockname()[1]),
              "-u", str(ports[0]), "-k", f"127.0.0.1:{ports[1]}", "-s", "none"],
-            cwd=FSW_MAIN.parent, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+            cwd=FSW_MAIN.parent, text=True, preexec_fn=start,
+            stdin=slave if terminal else None, stdout=slave if terminal else subprocess.PIPE, stderr=subprocess.STDOUT,
             env=dict(os.environ, **({"DOOM_KEY_TIMEOUT": str(timeout)} if timeout is not None else {})))
+        if terminal:
+            os.close(slave)
+            self.process.stdout = os.fdopen(self.terminal, errors="replace")
         for line in self.process.stdout:  # the bridge's socket is bound once this line is printed
             if "keyBridge: listening" in line:
                 break
@@ -81,6 +99,10 @@ class Bridge:
         seen = self.collect(0.1)
         self.send(0, code)
         return seen + self.collect(0.1)
+
+    def hang_up(self):
+        """Take the terminal away, as a dropped SSH session does: SIGHUP, and every later write to it fails"""
+        self.process.stdout.close()
 
     def close(self):
         self.process.terminate()
@@ -357,7 +379,7 @@ def test_time_out_can_be_set():
         running.close()
 
 
-@pytest.mark.parametrize("stop", [signal.SIGTERM, signal.SIGINT])
+@pytest.mark.parametrize("stop", [signal.SIGTERM, signal.SIGINT, signal.SIGHUP, signal.SIGQUIT])
 def test_orderly_stop_releases_the_held_keys(bridge, stop):
     """The coprocessor is stopped while two keys are held: both key-ups leave over the hub before it is torn down"""
     bridge.send(1, FORWARD)
@@ -373,7 +395,7 @@ def test_orderly_stop_releases_the_held_keys(bridge, stop):
 
 
 @pytest.mark.parametrize("gap", [0.0, 0.001, 0.005, 0.01, 0.02, 0.05, 0.1, 0.3])
-@pytest.mark.parametrize("second", [signal.SIGTERM, signal.SIGINT])
+@pytest.mark.parametrize("second", [signal.SIGTERM, signal.SIGINT, signal.SIGHUP, signal.SIGQUIT])
 def test_second_signal_does_not_cut_the_stop_short(bridge, gap, second):
     """SIGTERM and a second signal `gap` seconds later, all play keys held: every key-up leaves, exit status 0"""
     for code in PLAY_KEYS:
@@ -387,6 +409,71 @@ def test_second_signal_does_not_cut_the_stop_short(bridge, gap, second):
     output = bridge.process.stdout.read()
     assert f"{len(PLAY_KEYS)} held key(s) released" in output and "Exiting..." in output
     assert "KeyboardInterrupt" not in output
+
+
+def running_bridge(**how):
+    if not FSW_MAIN.exists():
+        pytest.skip(f"{FSW_MAIN} not built")
+    return Bridge(**how)
+
+
+@pytest.mark.parametrize("ignored", [signal.SIGHUP, signal.SIGQUIT, signal.SIGINT])
+def test_signal_ignored_on_entry_stays_ignored(ignored):
+    """Started with a signal ignored, as under nohup: that signal neither stops the coprocessor nor releases a key"""
+    running = running_bridge(ignore=[ignored])
+    try:
+        running.send(1, FORWARD)
+        assert calls(running.collect(0.3)) == [("down", FORWARD)]
+        for _ in range(3):
+            running.process.send_signal(ignored)
+        assert calls(hold(running, 1.5, confirm=[FORWARD])) == []
+        assert running.process.poll() is None
+        running.process.send_signal(signal.SIGTERM)  # and the others still stop it in order
+        assert calls(running.collect(0.9)) == [("up", FORWARD)]
+        assert running.process.wait(timeout=10) == 0
+    finally:
+        running.close()
+
+
+def test_terminal_gone_releases_the_held_keys():
+    """The terminal of the coprocessor goes away with two keys held: SIGHUP, and no print works any more. Both
+    key-ups and their repeats leave over the hub, exit status 0"""
+    running = running_bridge(terminal=True)
+    try:
+        drain(running)
+        running.send(1, FORWARD)
+        running.send(1, FIRE)
+        assert sorted(calls(running.collect(0.3))) == sorted([("down", FORWARD), ("down", FIRE)])
+        running.hang_up()
+        seen = running.collect(0.9)  # less than the key time-out: these are not time-out releases
+        assert sorted(calls(seen)) == sorted([("up", FORWARD), ("up", FIRE)])
+        assert running.process.wait(timeout=10) == 0
+        assert sorted(calls(seen + running.collect(0.5), "again")) == sorted([("again", FORWARD), ("again", FIRE)] * 3)
+    finally:
+        running.close()
+
+
+def test_terminal_gone_under_nohup_changes_nothing():
+    """SIGHUP ignored and the terminal goes away: the coprocessor runs on, keys and the time-out (which prints) work"""
+    running = running_bridge(terminal=True, ignore=[signal.SIGHUP])
+    try:
+        drain(running)
+        running.send(1, FORWARD)
+        assert calls(running.collect(0.3)) == [("down", FORWARD)]
+        running.hang_up()
+        assert calls(hold(running, 1.5, confirm=[FORWARD])) == []
+        assert calls(running.collect(RELEASE_WINDOW[1] + 0.1)) == [("up", FORWARD)]  # timed out, with its print
+        running.send(1, FIRE)
+        running.send(0, FIRE)
+        assert calls(running.collect(0.3)) == [("down", FIRE), ("up", FIRE)]
+        assert running.process.poll() is None
+        running.send(1, FIRE)
+        running.collect(0.2)
+        running.process.send_signal(signal.SIGTERM)
+        assert calls(running.collect(0.9)) == [("up", FIRE)]
+        assert running.process.wait(timeout=10) == 0
+    finally:
+        running.close()
 
 
 def test_kill_ends_a_stop_in_progress(bridge):

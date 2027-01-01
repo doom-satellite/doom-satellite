@@ -75,13 +75,26 @@ key-downs is not safe with this firmware (see above).
 
 ### Orderly stop
 
-When the coprocessor is stopped with SIGTERM or SIGINT, `fsw_main.py` calls `DoomKeyBridge.stop()` after the rate
+When the coprocessor is stopped with SIGTERM, SIGINT, SIGHUP or SIGQUIT, `fsw_main.py` calls `DoomKeyBridge.stop()` after the rate
 groups have stopped and before the topology is torn down, so the ports and the hub link still work. The listener
 thread, which owns the held keys, sends the key-up of each, and then again `KEY_UP_REPEATS` times at
 `KEY_UP_REPEAT_SECONDS`, together with the repeats still owed for keys released shortly before; then it closes its
 socket and ends. `stop()` waits up to 2 s for it and then 0.1 s for the hub's UDP socket to send: a stop with keys to
 release takes about 1 s, one without is not delayed. The time-out event is
 not raised for these releases.
+
+`fprime_py.hold_signals()` takes over these four signals as soon as the module is imported and keeps them to the
+end of the process: the first signal stops the rate groups, every later one is ignored, so a second signal cannot end
+the process between the stop and the key-ups. A signal that comes before the topology runs is kept and stops it at
+its first tick, and one during the imports at the top of `fsw_main.py` is noted by a Python handler. Until Python
+reaches the first lines of `fsw_main.py` a signal has the action Python gives it; no key can be held then. A stop
+that hangs has to be ended with SIGKILL, and the keys held then stay down. SIGQUIT no longer writes a core file.
+
+SIGHUP is what the coprocessor gets when the terminal or SSH session it was started in goes away. A signal that is
+ignored when `fsw_main.py` starts is left ignored, so a coprocessor started with `nohup` runs on after its session
+has gone, and one started as a background job of a script is not stopped by Ctrl-C. Once the terminal is gone every
+write to it fails; `fsw_main.py` then sends what is printed nowhere, so neither the stop nor a coprocessor that runs
+on is ended by a `print`.
 
 ### Not covered here
 

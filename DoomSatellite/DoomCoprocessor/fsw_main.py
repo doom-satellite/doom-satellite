@@ -2,7 +2,7 @@
 
 DoomCoprocessor runs under the Python interpreter because its frameReader component is implemented in Python through
 fprime-python. This script replaces the former C++ main: it parses the same options, sets up the topology, drives it
-until SIGINT/SIGTERM, and tears it down.
+until SIGINT, SIGTERM, SIGHUP or SIGQUIT, and tears it down.
 
 Usage (from the install tree, which holds fprime_py and the Python components):
     python3 build-artifacts/<platform>/DoomCoprocessor/python/fsw_main.py [-a address] [-p port] [-u port] [-f host:port] [-s host:port] [-k host:port]
@@ -22,8 +22,10 @@ def _note_early_stop(signum, frame):
     _early_stop.append(signum)
 
 
-signal.signal(signal.SIGINT, _note_early_stop)
-signal.signal(signal.SIGTERM, _note_early_stop)
+# A signal that is ignored on entry (nohup, a shell's background job) is left ignored, here and by hold_signals
+for _signum in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT):
+    if signal.getsignal(_signum) != signal.SIG_IGN:
+        signal.signal(_signum, _note_early_stop)
 
 import argparse  # noqa: E402
 import os  # noqa: E402
@@ -31,9 +33,39 @@ import sys  # noqa: E402
 
 import fprime_py  # noqa: E402
 
-# From here to the end of the process the deployment handles both signals: the first stops the topology, later ones
+# From here to the end of the process the deployment handles these signals: the first stops the topology, later ones
 # are ignored, so that a second signal cannot end the process before the keys are released and the topology torn down
 fprime_py.hold_signals()
+
+
+class _Output:
+    """stdout or stderr that goes quiet when it can no longer be written: with the terminal gone every print
+    raises OSError, also the ones on the way to the key-ups"""
+
+    def __init__(self, stream):
+        self.stream = stream
+
+    def _quiet(self):
+        self.stream = open(os.devnull, "w")
+
+    def write(self, text):
+        try:
+            return self.stream.write(text)
+        except (OSError, ValueError):
+            self._quiet()
+            return len(text)
+
+    def flush(self):
+        try:
+            self.stream.flush()
+        except (OSError, ValueError):
+            self._quiet()
+
+    def __getattr__(self, name):
+        return getattr(self.stream, name)
+
+
+sys.stdout, sys.stderr = _Output(sys.stdout), _Output(sys.stderr)
 
 DEFAULT_REMOTE_ADDRESS = "192.168.11.2"
 DEFAULT_REMOTE_PORT = 50556
@@ -81,7 +113,7 @@ def fsw_main():
     fprime_py.setup_topology(state)
     if _early_stop:
         fprime_py.stop_topology()
-    # Blocks in the timer driving the rate groups; SIGINT/SIGTERM stop it, also one that came before this call
+    # Blocks in the timer driving the rate groups; a stop signal ends it, also one that came before this call
     fprime_py.run_topology()
     # Keys held in the engine stay down once this process is gone: release them while the hub link is still up
     bridge = sys.modules["DoomKeyBridge"].DoomKeyBridge.instance if "DoomKeyBridge" in sys.modules else None

@@ -11,10 +11,14 @@
 
 namespace {
 
-//! Set by the first SIGINT/SIGTERM
+//! The signals that stop the deployment. SIGHUP is what it gets when the terminal or SSH session it was started in
+//! goes away
+const int STOP_SIGNALS[] = {SIGINT, SIGTERM, SIGHUP, SIGQUIT};
+
+//! Set by the first stop signal
 volatile std::sig_atomic_t stopSignalled = 0;
 
-//! Stop the topology on the first SIGINT/SIGTERM and take no action on later ones. Python signal handlers cannot run
+//! Stop the topology on the first stop signal and take no action on later ones. Python signal handlers cannot run
 //! while the interpreter thread is blocked in runTopology, and the default actions would end the process before the
 //! held keys are released, so these stay in place from holdSignals to the end of the process. The stop request is
 //! kept by the timer: a signal before runTopology makes it return at its first tick
@@ -25,17 +29,22 @@ void signalHandler(int signum) {
     }
 }
 
-//! Handle SIGINT and SIGTERM here for the rest of the process. Each is blocked while the handler of the other runs.
-//! SIGKILL is the way to end a stop that hangs
+//! Handle the stop signals here for the rest of the process; each is blocked while the handler of another runs. A
+//! signal that is ignored now stays ignored (nohup, a shell's background job). SIGKILL ends a stop that hangs
 void holdSignals() {
     struct sigaction action = {};
     action.sa_handler = signalHandler;
     (void)sigemptyset(&action.sa_mask);
-    (void)sigaddset(&action.sa_mask, SIGINT);
-    (void)sigaddset(&action.sa_mask, SIGTERM);
+    for (const int signum : STOP_SIGNALS) {
+        (void)sigaddset(&action.sa_mask, signum);
+    }
     action.sa_flags = SA_RESTART;
-    (void)sigaction(SIGINT, &action, nullptr);
-    (void)sigaction(SIGTERM, &action, nullptr);
+    for (const int signum : STOP_SIGNALS) {
+        struct sigaction current = {};
+        if ((sigaction(signum, nullptr, &current) == 0) && (current.sa_handler != SIG_IGN)) {
+            (void)sigaction(signum, &action, nullptr);
+        }
+    }
 }
 
 //! Run the topology until a signal stops it. The handlers are not given back: the keys are released and the topology
@@ -74,10 +83,10 @@ void setup_user_deployment(pybind11::module_& m) {
     m.def("setup_topology", &DoomCoprocessor::setupTopology, pybind11::arg("state"),
           "Set up the DoomCoprocessor topology: autocoded phases, hub, and tasks");
     m.def("hold_signals", &holdSignals,
-          "Handle SIGINT/SIGTERM in the deployment from now to the end of the process: the first stops the topology "
-          "(also when it comes before run_topology), later ones are ignored");
+          "Handle SIGINT/SIGTERM/SIGHUP/SIGQUIT, unless ignored now, in the deployment to the end of the process: the "
+          "first stops the topology (also when it comes before run_topology), later ones are ignored");
     m.def("run_topology", &runTopologyUntilSignal, pybind11::call_guard<pybind11::gil_scoped_release>(),
-          "Drive the rate groups until SIGINT/SIGTERM or stop_topology; releases the interpreter lock so Python "
+          "Drive the rate groups until a stop signal or stop_topology; releases the interpreter lock so Python "
           "components run on the F Prime threads");
     m.def("stop_topology", &DoomCoprocessor::stopTopology, pybind11::call_guard<pybind11::gil_scoped_release>(),
           "Stop the timer driving the rate groups, returning run_topology");
