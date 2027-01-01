@@ -7,7 +7,7 @@ import numpy as np
 from doom_perception import env, localize, pilot
 from doom_perception.labels import COLUMN_X
 from doom_perception.localize import LATEST, Localizer, wiggle
-from doom_perception.world import World
+from doom_perception.world import CELL, DROWN, FALL, KEY_GONE, KEY_SIGHTINGS, MAX_KEYS, SHORE, SLIME, UNTRODDEN, N, World
 
 SAFE = {env.UP, env.DOWN, env.LEFT, env.RIGHT, env.STRAFE_L, env.STRAFE_R, env.USE, env.FIRE, env.SHIFT}
 
@@ -67,8 +67,23 @@ class PilotKeys(unittest.TestCase):
         p.world.t += 460
         self.assertEqual(known(), 1)
 
+    def test_a_switch_it_could_not_get_in_front_of_is_tried_again_as_soon_every_time(self):
+        p, seen = pilot.Pilot((0.0, 0.0, 0.0)), view(40.0)
+        seen["block_kind"][24:56] = pilot.EXIT
+        for _ in range(12):
+            p.world.update((0.0, 0.0, 0.0), seen["block"], seen["block_kind"], seen["block_sd"])
+        known = lambda: len(p.world.landmarks((pilot.EXIT, pilot.SWITCH), 6, p.world.retry > p.world.t))  # noqa: E731
+        for _ in range(4):  # a press that did happen waits four times as long each time; one that did not happen does not
+            for y in (0.0, 24.0, -24.0):
+                p.world.missed((43.0, y), (0.0, 40.0))
+            self.assertEqual(known(), 0)
+            p.world.t += 160
+            self.assertEqual(known(), 1)
+        here, there = (p.world.penalty[tuple(p.world.cell(v))] for v in ((0.0, 40.0), (0.0, -40.0)))
+        self.assertGreater(here, there)  # the next try comes from another side
+
     def test_off_the_map_it_lets_go_of_everything(self):
-        for x in (4095.0, 4097.0, -4097.0, float("nan")):
+        for x in (N * CELL / 2 - 1, N * CELL / 2 + 1, -N * CELL / 2 - 1, float("nan")):
             p = pilot.Pilot((0.0, 0.0, 0.0))
             self.assertEqual(p.step((x, 0.0, 0.0), view(), dict(health=100, ammo=50, armor=0)), set())
             self.assertTrue(p.lost)
@@ -160,6 +175,271 @@ class Map(unittest.TestCase):
         w = World(0.0, 0.0)
         w.see_slime((0.0, 0.0, 0.0), np.ones((42, 80)), np.full(len(COLUMN_X), 80.0))
         self.assertLessEqual(w.slime[tuple(w.cell((150.0, 0.0)))], 0)
+
+
+    def test_floor_past_a_drop_costs_extra_and_is_near_a_brink(self):
+        n, w = len(COLUMN_X), World(0.0, 0.0)
+        edge = np.zeros(n)
+        edge[: n // 2] = 200.0  # a drop 200 units off in half of the columns
+        for _ in range(3):
+            w.update((0.0, 0.0, 0.0), np.full(n, 400.0), np.zeros(n, int))
+            w.see_slime((0.0, 0.0, 0.0), np.zeros((42, 80)), np.full(n, 400.0), edge)
+        cost, _ = w.costs()
+        side = 1 if w.fall[tuple(w.cell((220.0, 60.0)))] > 0.5 else -1
+        past, level = (cost[tuple(w.cell((220.0, side * y)))] for y in (60.0, -60.0))
+        self.assertGreaterEqual(past, FALL)
+        self.assertLess(level, FALL)
+        self.assertLessEqual(w.fall[tuple(w.cell((150.0, side * 60.0)))], 0.5)  # the floor before the edge is as it was
+        self.assertTrue(w.brink((190.0, side * 60.0)))
+        self.assertFalse(w.brink((60.0, -side * 60.0)))
+        self.assertFalse(w.brink((1e9, float("nan"))))
+
+    def test_a_drop_reported_once_by_mistake_is_forgotten_when_the_floor_there_looks_level(self):
+        n, w = len(COLUMN_X), World(0.0, 0.0)
+        view = (0.0, 0.0, 0.0), np.zeros((42, 80)), np.full(n, 400.0)
+        w.see_slime(*view, np.full(n, 200.0))
+        self.assertTrue(w.brink((230.0, 0.0)))
+        for _ in range(3):
+            w.see_slime(*view, np.zeros(n))
+        self.assertFalse(w.brink((230.0, 0.0)))
+        for _ in range(50):  # however long it looked level, one clear sighting of a drop is believed
+            w.see_slime(*view, np.zeros(n))
+        w.see_slime(*view, np.full(n, 200.0))
+        self.assertTrue(w.brink((230.0, 0.0)))
+
+    def test_a_drop_behind_a_wall_or_with_a_bad_distance_is_not_put_on_the_map(self):
+        n, w = len(COLUMN_X), World(0.0, 0.0)
+        for edge in (np.full(n, 200.0), np.full(n, np.nan), np.full(n, -5.0), np.full(n, np.inf)):
+            w.see_slime((0.0, 0.0, 0.0), np.zeros((42, 80)), np.full(n, 100.0), edge)
+        self.assertFalse((w.fall > 0).any())
+        self.assertTrue(np.isfinite(w.slime).all())
+
+    def test_slime_seen_just_below_a_close_drop_is_where_the_player_would_land(self):
+        n, w = len(COLUMN_X), World(0.0, 0.0)
+        slime = np.zeros((42, 80))
+        slime[24:40] = 1  # all the floor in view lies past the edge
+        w.see_slime((0.0, 0.0, 0.0), slime, np.full(n, 400.0), np.full(n, 80.0))
+        self.assertGreater(w.slime[tuple(w.cell((100.0, 0.0)))], 0.5)
+        dry = World(0.0, 0.0)
+        dry.see_slime((0.0, 0.0, 0.0), np.zeros((42, 80)), np.full(n, 400.0), np.full(n, 80.0))
+        self.assertLessEqual(dry.slime[tuple(dry.cell((100.0, 0.0)))], 0.5)
+
+    def test_a_pit_of_slime_is_mapped_from_its_edge_not_from_where_it_comes_into_view(self):
+        n, w = len(COLUMN_X), World(0.0, 0.0)
+        slime = np.zeros((42, 80))
+        slime[30:36] = 1  # a band with floor showing below it: the edge of a pit, its near part hidden
+        for _ in range(3):
+            w.see_slime((0.0, 0.0, 0.0), slime, np.full(n, 400.0))
+        edge = 41.0 * 160 / (4 * 35 + 2 - 84)  # where the lowest row of the band meets the player's own floor
+        self.assertGreater(w.slime[tuple(w.cell((edge + 24, 0.0)))], 0.5)
+        self.assertLess(w.slime[tuple(w.cell((edge - 12, 0.0)))], 0)
+
+    def test_a_key_not_seen_again_in_a_clear_near_view_of_its_place_is_forgotten(self):
+        n, w = len(COLUMN_X), World(0.0, 0.0)
+        for _ in range(KEY_SIGHTINGS):
+            w.see_key((200.0, 0.0))
+        for _ in range(KEY_GONE - 1):
+            w.miss_keys((0.0, 0.0, 0.0), np.full(n, 400.0))
+        w.see_key((200.0, 0.0))  # seen again: the count starts anew
+        for pose, wall in (((0.0, 0.0, 0.0), 150.0), ((0.0, 0.0, np.pi), 400.0), ((-400.0, 0.0, 0.0), 900.0)):
+            for _ in range(3 * KEY_GONE):  # behind a wall, behind the player, too far off to be sure
+                w.miss_keys(pose, np.full(n, wall))
+        self.assertEqual(len(w.keys), 1)
+        for _ in range(KEY_GONE):
+            w.miss_keys((0.0, 0.0, 0.0), np.full(n, 400.0))
+        self.assertEqual(w.keys, [])
+
+    def test_slime_costs_a_little_extra_and_never_so_much_that_a_way_across_it_is_given_up(self):
+        n, w = len(COLUMN_X), World(0.0, 0.0)
+        slime = np.zeros((42, 80))
+        slime[:, :40] = 1
+        for _ in range(10):
+            w.update((0.0, 0.0, 0.0), np.full(n, 400.0), np.zeros(n, int))
+            w.see_slime((0.0, 0.0, 0.0), slime, np.full(n, 400.0))
+        wet = np.argwhere(w.slime > 0.5)
+        shore = wet[wet[:, 1].argmin()] - [0, 1]  # the dry cell next to the slime's edge
+        cost, _ = w.costs()
+        self.assertGreaterEqual(cost[tuple(shore + [0, 1])], SLIME)
+        self.assertLess(cost[tuple(shore)], SLIME)
+        self.assertLess(SLIME + SHORE + DROWN, 100)  # pressing one more wall costs about 200: dearer slime sent the pilot to the walls
+
+    def test_slime_up_to_the_feet_marks_the_place_the_player_stands(self):
+        n, w = len(COLUMN_X), World(0.0, 0.0)
+        for _ in range(3):
+            w.see_slime((0.0, 0.0, 0.0), np.ones((42, 80)), np.full(n, 400.0))
+        self.assertGreater(w.slime[tuple(w.cell((0.0, 0.0)))], 0.5)
+
+    def test_health_lost_in_slime_steps_with_no_enemy_in_sight_marks_slime_underfoot(self):
+        p = pilot.Pilot((0.0, 0.0, 0.0))
+        here = tuple(p.world.cell((0.0, 0.0)))
+        p.step((0.0, 0.0, 0.0), view(), dict(health=100, ammo=50, armor=0))
+        p.step((0.0, 0.0, 0.0), view(), dict(health=97, ammo=50, armor=0))  # not a step slime takes
+        p.step((0.0, 0.0, 0.0), view(), dict(health=None, ammo=50, armor=0))  # an unread number changes nothing
+        self.assertLessEqual(p.world.slime[here], 0)
+        foe = dict(cls=2, depth=300.0, x=40.0, width=30.0)
+        p.step((0.0, 0.0, 0.0), view(objects=[foe]), dict(health=92, ammo=50, armor=0))  # an enemy is there to blame
+        self.assertLessEqual(p.world.slime[here], 0)
+        for _ in range(pilot.FOE_GONE + 1):
+            p.step((0.0, 0.0, 0.0), view(), dict(health=92, ammo=50, armor=0))
+        p.step((0.0, 0.0, 0.0), view(), dict(health=87, ammo=50, armor=0))
+        self.assertLessEqual(p.world.slime[here], 0)  # once, with no slime seen near: as likely a shot from out of view
+        for _ in range(12):
+            p.step((0.0, 0.0, 0.0), view(), dict(health=87, ammo=50, armor=0))
+        p.step((0.0, 0.0, 0.0), view(), dict(health=82, ammo=50, armor=0))  # again, but not at a damaging floor's beat
+        self.assertLessEqual(p.world.slime[here], 0)
+        for _ in range(27):
+            p.step((0.0, 0.0, 0.0), view(), dict(health=82, ammo=50, armor=0))
+        p.step((0.0, 0.0, 0.0), view(), dict(health=77, ammo=50, armor=0))  # and again 28 pictures on: 32 tics
+        self.assertGreater(p.world.slime[here], 0.5)
+
+    def test_one_such_loss_is_enough_where_slime_has_been_seen_close_by(self):
+        p = pilot.Pilot((0.0, 0.0, 0.0))
+        p.world.wet((48.0, 0.0))
+        here = tuple(p.world.cell((0.0, 0.0)))
+        self.assertLessEqual(p.world.slime[here], 0.5)
+        p.step((0.0, 0.0, 0.0), view(), dict(health=100, ammo=50, armor=0))
+        p.step((0.0, 0.0, 0.0), view(), dict(health=95, ammo=50, armor=0))
+        self.assertGreater(p.world.slime[here], 0.5)
+
+    def test_slime_coming_into_view_on_the_route_is_reported_once(self):
+        p = pilot.Pilot((0.0, 0.0, 0.0))
+        p.path = [np.array([16.0 * i, 0.0]) for i in range(1, 12)]
+        self.assertFalse(p._slime_ahead(np.zeros(2)))
+        p.world.wet((96.0, 0.0))
+        self.assertTrue(p._slime_ahead(np.zeros(2)))
+        self.assertFalse(p._slime_ahead(np.zeros(2)))  # already known: no new route every frame
+        self.assertFalse(p._slime_ahead(np.array([96.0, 0.0])))  # standing in it: the route out is what matters
+
+    def test_places_off_the_grid_or_not_numbers_never_index_outside_it(self):
+        w, n = World(0.0, 0.0), len(COLUMN_X)
+        for xy in ((1e6, -1e6), (-9000.0, 9000.0), (np.nan, 0.0), (np.inf, -np.inf)):
+            c = w.cell(xy)
+            self.assertTrue(((c >= 2) & (c < N - 2)).all())
+            w.mark(w.shut, xy, radius=4)
+            self.assertFalse(w.been(xy))
+        self.assertEqual(int(w.shut.sum()), 3 * 9 * 9)  # two corners and the middle
+        far = (N * CELL, N * CELL / 2 - 40, 0.0)  # beyond the edge, looking further out
+        w.update(far, np.full(n, 300.0), np.zeros(n, int))
+        w.see_slime(far, np.ones((42, 80)), np.full(n, 300.0))
+        w.plan(far)
+
+    def test_floor_seen_but_never_walked_is_offered_and_walking_it_withdraws_the_offer(self):
+        w, n = World(0.0, 0.0), len(COLUMN_X)
+        for _ in range(10):
+            w.update((0.0, 0.0, 0.0), np.full(n, 400.0), np.zeros(n, int))
+        _, xy, _ = w.plan((0.0, 0.0, 0.0))[2][0]
+        self.assertGreater(np.hypot(*xy), UNTRODDEN)
+        self.assertLess(np.hypot(*xy), UNTRODDEN + 2 * CELL)  # the nearest such floor
+        for x in range(0, 400, 8):
+            w.update((float(x), 0.0, 0.0), np.full(n, 400.0 - x), np.zeros(n, int))
+        for _, xy, _ in w.plan((392.0, 0.0, 0.0))[2]:
+            self.assertGreater(abs(xy[1]), UNTRODDEN)  # only off to the sides of the line walked
+
+    def test_the_pilot_keeps_flying_when_it_leaves_the_grid(self):
+        p = pilot.Pilot((0.0, 0.0, 0.0))
+        for step in range(60):
+            pose = (N * CELL / 2 - 200 + 10.0 * step, 0.0, 0.0)  # walks out over the edge
+            self.assertLessEqual(set(p.step(pose, view(150.0), dict(health=100, ammo=50, armor=0))), SAFE)
+
+
+class Keys(unittest.TestCase):
+    """A key lies 200 units ahead in an open room."""
+
+    KEY = dict(cls=pilot.KEY, depth=200.0, x=159.5, width=12.0)
+
+    def test_one_sighting_is_not_a_key_and_close_sightings_are_one_key(self):
+        w = World(0.0, 0.0)
+        w.see_key((200.0, 0.0))
+        self.assertFalse(w.take_key((200.0, 0.0)))
+        for x in (190.0, 210.0, 200.0):
+            w.see_key((x, 0.0))
+        w.see_key((np.nan, 0.0))
+        self.assertEqual(len(w.keys), 1)
+        np.testing.assert_allclose(w.keys[0][0], (200.0, 0.0))
+
+    def test_a_door_stood_at_before_the_key_is_offered_again_after_it(self):
+        w, door = World(0.0, 0.0), (300.0, 0.0)
+        w.update((290.0, 0.0, 0.0), np.full(len(COLUMN_X), 400.0), np.zeros(len(COLUMN_X), int))
+        self.assertTrue(w.been(door))
+        for _ in range(3):
+            w.see_key((0.0, 200.0))
+        self.assertTrue(w.take_key((0.0, 200.0)))
+        self.assertFalse(w.been(door))
+        w.update((290.0, 0.0, 0.0), np.full(len(COLUMN_X), 400.0), np.zeros(len(COLUMN_X), int))  # stood at again
+        self.assertTrue(w.been(door))
+        w.stood[:] = False
+        w.mark(w.used, door, radius=4)  # walked through: done with
+        self.assertTrue(w.been(door))
+
+    def test_a_key_that_cannot_be_picked_up_is_given_up_and_not_believed_there_again(self):
+        w = World(0.0, 0.0)
+        for _ in range(KEY_SIGHTINGS):
+            w.see_key((200.0, 0.0))
+        w.mark(w.shut, (0.0, 300.0))
+        w.forget_key((200.0, 0.0))
+        self.assertEqual(w.keys, [])
+        self.assertFalse(w.shut.any())
+        for _ in range(KEY_SIGHTINGS):
+            w.see_key((210.0, 10.0))
+        self.assertEqual(w.keys, [])
+        w.see_key((400.0, 0.0))
+        self.assertEqual(len(w.keys), 1)
+        for i in range(3 * MAX_KEYS):
+            w.forget_key((1000.0 * i, 0.0))
+        self.assertEqual(len(w.no_key), MAX_KEYS)
+
+    def test_the_pilot_leaves_a_key_it_stands_beside_and_cannot_take(self):
+        p, pose = pilot.Pilot((0.0, 0.0, 0.0)), (0.0, 0.0, 0.0)
+        key = dict(self.KEY, depth=60.0)
+        for _ in range(5 * pilot.KEY_WAIT):  # the believed position never moves: the key is out of reach, and other goals get turns too
+            keys = p.step(pose, view(400.0, [key]), dict(health=100, ammo=50, armor=0))
+            self.assertLessEqual(keys, SAFE)
+        self.assertEqual(p.world.keys, [])
+        self.assertEqual(len(p.world.no_key), 1)
+
+    def test_a_key_lying_in_slime_is_gone_for_all_the_same(self):
+        for wet in (False, True):
+            p = pilot.Pilot((0.0, 0.0, 0.0))
+            for _ in range(KEY_SIGHTINGS):
+                p.world.see_key((200.0, 0.0))
+            p.world.odds[tuple(slice(v - 30, v + 31) for v in p.world.cell((0.0, 0.0)))] = -3.0  # an open room
+            if wet:
+                p.world.mark(p.world.slime, (200.0, 0.0), radius=4, value=2.0)
+            p._choose((0.0, 0.0, 0.0))
+            self.assertEqual(p.goal_kind, "key")
+
+    def test_the_list_of_keys_is_bounded(self):
+        w = World(0.0, 0.0)
+        for i in range(50):
+            w.see_key((100.0 * i, 0.0))
+        self.assertEqual(len(w.keys), MAX_KEYS)
+
+    def test_goes_for_a_key_in_sight_before_anything_else(self):
+        p = pilot.Pilot((0.0, 0.0, 0.0))
+        for _ in range(30):
+            keys = p.step((0.0, 0.0, 0.0), view(400.0, [self.KEY]), dict(health=100, ammo=50, armor=0))
+        self.assertEqual(p.goal_kind, "key")
+        np.testing.assert_allclose(p.goal, (200.0, 0.0), atol=1.0)
+        self.assertIn(env.UP, keys)
+
+    def test_a_far_key_is_not_placed(self):
+        p = pilot.Pilot((0.0, 0.0, 0.0))
+        for _ in range(30):
+            p.step((0.0, 0.0, 0.0), view(900.0, [dict(self.KEY, depth=800.0)]), dict(health=100, ammo=50, armor=0))
+        self.assertEqual(p.world.keys, [])
+
+    def test_picking_the_key_up_reopens_doors_that_stayed_shut(self):
+        p = pilot.Pilot((0.0, 0.0, 0.0))
+        for _ in range(30):
+            p.step((0.0, 0.0, 0.0), view(400.0, [self.KEY]), dict(health=100, ammo=50, armor=0))
+        p.world.mark(p.world.shut, (300.0, 100.0), radius=4)
+        p.stuck_doors, p.given_up = [np.array([300.0, 100.0])], [(np.array([300.0, 100.0]), p.t)]
+        p.step((150.0, 0.0, 0.0), view(400.0, [dict(self.KEY, depth=50.0)]), dict(health=100, ammo=50, armor=0))
+        self.assertTrue(p.world.shut.any())  # not there yet
+        p.step((195.0, 0.0, 0.0), view(400.0), dict(health=100, ammo=50, armor=0))
+        self.assertFalse(p.world.shut.any())
+        self.assertEqual((p.world.keys, p.stuck_doors, p.given_up), ([], [], []))
+        self.assertNotEqual(p.goal_kind, "key")
 
 
 class Motion(unittest.TestCase):

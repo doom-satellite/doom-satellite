@@ -4,15 +4,22 @@ import numpy as np
 
 from .env import DOWN, FIRE, LEFT, RIGHT, SHIFT, STRAFE_L, STRAFE_R, UP, USE
 from .labels import COLUMNS
-from .world import CELL, DOOR, EXIT, LOCKED, OFF, SWITCH, World
+from .world import CELL, DOOR, DROWN, EXIT, KEY_SIGHTINGS, LOCKED, OFF, SWITCH, World
 
 FIRE_DEG = 5.0
 ENGAGE_UNITS = 900.0
 OFF_LIMITS = -1
+KEY, KEY_SEEN_WITHIN = 11, 600.0  # object class, and how far off a key's place can be trusted
+KEY_WAIT = 300  # frames beside a key that is not picked up before it is given up
 BARREL, BLAST = 5, 128.0  # object class, and the damage of a barrel exploding right beside the player
 DOUBT = 16.0  # map units by which a barrel may be closer than it seems
 FIST = 64.0  # reach of a punch
 CENTRE = slice(COLUMNS // 2 - 4, COLUMNS // 2 + 4)
+SCALDS, FOES, FOE_GONE = (4, 5, 7, 10, 14, 20), (0, 1, 2, 3, 4, 6), 60  # health a damaging floor takes at once, with and without armour
+SCALD_EVERY = (24, 30)  # a damaging floor hurts every 32 tics, which is 27 or 28 pictures; one or two may have been lost
+SLIME_CHECKED = 40  # points of the route looked at for slime each frame
+PEEK_FROM, PEEK_AT, PEEK_FRAMES, CREEP = 110.0, 26.0, 20, 5  # creep from this far off a drop to this close, look this long; one step in CREEP frames
+PEEKED_APART, MAX_PEEKED = 64.0, 32
 REACH = 48  # press Use this close; the engine reaches 64, but distances are read a little short
 
 
@@ -40,6 +47,9 @@ class Pilot:
         self.lost = False  # the believed position is off the map
         self.dodging = 0  # frames spent getting a barrel out of the line of fire
         self.stuck_doors = []  # where a door did not open
+        self.health, self.foe_seen, self.scalded = None, -FOE_GONE, -SCALD_EVERY[1] - 1
+        self.peeked, self.looking = [], 0
+        self.slime_known = False  # the route ahead is already known to cross slime
         self.through = None  # a door just opened: where from, which way, how far, and when to stop waiting for it
 
     def step(self, pose, percept, hud):
@@ -50,13 +60,19 @@ class Pilot:
             return set()
         self.world.update(pose, percept["block"], percept["block_kind"], percept.get("block_sd"))
         if "slime" in percept:
-            self.world.see_slime(pose, percept["slime"], percept["block"])
+            self.world.see_slime(pose, percept["slime"], percept["block"], percept.get("drop"))
         for o in percept["objects"]:
             if o["cls"] == BARREL and o["depth"] < 400:
                 self.world.see_barrel(self._place(pose, o))
+            if o["cls"] == KEY and o["depth"] < KEY_SEEN_WITHIN:
+                self.world.see_key(self._place(pose, o))
+        self.world.miss_keys(pose, percept["block"])
         self.world.miss_barrels(pose, percept["block"])
         self.track = [*self.track[-60:], np.array(pose[:2])]
+        if self.world.take_key(self.track[-1]):  # doors that would not open may open now
+            self.stuck_doors, self.given_up, self.path = [], [], []
         self._feel(pose)
+        self._scalded(percept, hud)
         keys = self._fight(pose, percept, hud)
         if keys is None:
             keys = self._travel(pose, percept)
@@ -143,15 +159,22 @@ class Pilot:
         return keys
 
     def _choose(self, pose):
-        clusters, probes, reach, route = self.world.plan(pose)
+        clusters, probes, treads, reach, route = self.world.plan(pose)
         options = []
         for kinds, name, votes, bonus in (((EXIT, SWITCH), "switch", 6, -50), ((DOOR, LOCKED), "door", 3, 10)):
             for xy in self.world.landmarks(kinds, votes, self.world.retry > self.world.t if name == "switch" else self.world.shut):
                 r = reach(xy)
                 if r and (name == "switch" or not self.world.been(xy)):
                     options.append((r[0] + bonus, name, xy, r[1]))
+        for xy, sightings, _ in self.world.keys:
+            r = reach(xy, within=2)
+            if r and sightings >= KEY_SIGHTINGS:
+                wet = max(self.world.slime[tuple(self.world.cell(xy))], self.world.slime[tuple(r[1])]) > 0.5
+                options.append((r[0] - 200 + DROWN * wet, "key", xy, r[1]))
         for d, size, cell in clusters:
             options.append((d - min(size, 12), "explore", self.world.centre(cell), cell))
+        for d, xy, cell in treads:
+            options.append((d + 120, "tread", xy, cell))
         for d, xy, cell in probes:
             options.append((d + 150, "probe", xy, cell))
         self.given_up = [(g, t) for g, t in self.given_up if self.t - t < 1800]  # worth another look after a minute
@@ -174,6 +197,56 @@ class Pilot:
             return False
         del self.spent[at]
         return True
+
+    def _scalded(self, percept, hud):
+        """Health lost in the steps a damaging floor takes, with nothing in sight to blame: the player may stand in slime it did not see.
+
+        A shot from an enemy out of view takes the same amounts. So a second sign is asked for: slime seen close by, or the loss
+        before this one coming at the beat a damaging floor keeps.
+        """
+        if any(o["cls"] in FOES for o in percept["objects"]):
+            self.foe_seen = self.t
+        health, before = hud.get("health"), self.health
+        if health is None:
+            return
+        self.health = health
+        if before is not None and before - health in SCALDS and self.t - self.foe_seen > FOE_GONE:
+            since, self.scalded = self.t - self.scalded, self.t
+            if SCALD_EVERY[0] <= since <= SCALD_EVERY[1] or self.world.slime_near(self.track[-1]):
+                self.world.wet(self.track[-1])
+
+    def _peek(self, xy, percept, error):
+        """Is the route about to go over a drop not yet looked down? Then creep to its edge, where the floor below comes into view.
+
+        At the edge the player stands and looks; slime seen there goes on the map and the route changes. Seeing none, it goes on.
+        """
+        fall, wet = self.world.fall, self.world.slime
+        if fall[tuple(self.world.cell(xy))] > 0.5:
+            return ""
+        ahead = self.path[:SLIME_CHECKED]
+        cells = tuple(self.world.cell(np.reshape(ahead, (-1, 2))).T)
+        over = next((ahead[i] for i in np.flatnonzero((fall[cells] > 0.5) & (wet[cells] <= 0.5))), None)
+        if over is None or np.hypot(*(over - xy)) > PEEK_FROM or any(np.hypot(*(over - q)) < PEEKED_APART for q in self.peeked):
+            self.looking = 0
+            return ""
+        edge = percept["drop"][CENTRE] if "drop" in percept else np.zeros(1)
+        edge = float(np.median(edge[edge > 0])) if (edge > 0).any() else np.hypot(*(over - xy)) - CELL
+        if edge > PEEK_AT or abs(error) > np.radians(12):
+            return "creep"
+        self.looking += 1
+        if self.looking > PEEK_FRAMES:
+            self.peeked, self.looking = (self.peeked + [over])[-MAX_PEEKED:], 0
+        return "stand"
+
+    def _slime_ahead(self, xy):
+        """Has slime come into view on the next stretch of the route, while the player still stands dry? Then the route is stale."""
+        wet = self.world.slime
+        if wet[tuple(self.world.cell(xy))] > 0.5:
+            return False
+        near = [p for p in self.path[:SLIME_CHECKED] if np.hypot(*(p - xy)) < 200]
+        found = bool((wet[tuple(self.world.cell(np.reshape(near, (-1, 2))).T)] > 0.5).any())
+        fresh, self.slime_known = found and not self.slime_known, found
+        return fresh
 
     def _enter(self, xy, heading, ahead):
         """Having pressed Use on a door, plan to walk straight through it."""
@@ -241,14 +314,14 @@ class Pilot:
             keys = self._go_through(pose, percept, ahead)
             if keys is not None:
                 return keys
-        if self.t % 10 == 1 or not self.path and (self.goal is not None or self.t % 5 == 0):
+        if self.t % 10 == 1 or not self.path and (self.goal is not None or self.t % 5 == 0) or self._slime_ahead(xy):
             self._choose(pose)
         if len(self.track) > 50 and np.hypot(*(self.track[-1] - np.array(self.track[-45]))) < 12 and self.t % 45 == 0:
             self.unstick = int(self.rng.integers(8, 20))
             self.unstick_keys = set(
                 [(DOWN, LEFT), (DOWN, RIGHT), (UP, STRAFE_L), (UP, STRAFE_R), (STRAFE_L, LEFT), (STRAFE_R, RIGHT)][self.rng.integers(6)]
             )
-            c = self.world.cell(xy + 24 * np.array([np.cos(heading), np.sin(heading)]))
+            c = self.world.cell(xy + 24 * np.array([np.cos(heading), np.sin(heading)]))  # never at the edge of the grid
             self.world.penalty[c[0] - 1 : c[0] + 2, c[1] - 1 : c[1] + 2] += 8
             if self.goal is not None:
                 self.given_up = (self.given_up + [(self.goal, self.t)])[-12:]
@@ -259,7 +332,8 @@ class Pilot:
         # Follow the path a little way ahead of the player.
         d = np.hypot(*(np.array(self.path) - xy).T)
         i = int(d.argmin())
-        while i < len(self.path) - 1 and d[i] < 56:
+        brink = self.world.brink(xy)  # beside slime or a drop: keep to the route, and do not run
+        while i < len(self.path) - 1 and d[i] < (24 if brink else 56):
             i += 1
         aim = self.path[i]
         remaining = np.hypot(*(self.goal - xy))
@@ -271,15 +345,22 @@ class Pilot:
                 if self._stay(240):  # eight seconds and still shut: only a wall, or locked
                     self.world.mark(self.world.shut, self.goal, radius=2)
                     self.path = []
-        if self.goal_kind == "probe" and remaining < 72:
+        if self.goal_kind == "probe" and remaining < 72 or self.goal_kind == "key" and remaining < 90:
             aim = self.goal
+        if self.goal_kind == "key" and remaining < 90 and self._stay(KEY_WAIT):
+            self.world.forget_key(self.goal)
+            self.stuck_doors, self.given_up, self.path = [], [], []
+            return set()
         error = wrap(np.arctan2(*(aim - xy)[::-1]) - heading)
         if self.goal_kind in ("switch", "probe") and remaining < 100:
             waited = self._stay(120)
             if ahead < REACH and abs(error) < np.radians(15) and self.t >= self.use_again:
                 self.use_until, self.use_again = self.t + 3, self.t + 15
                 self.path = []
-            elif waited:  # cannot get in front of it
+            elif waited and self.goal_kind == "switch":  # cannot get in front of it from here
+                self.world.missed(self.goal, xy)
+                self.path = []
+            elif waited:
                 self.world.pressed(self.goal)
                 self.path = []
         spot = self.world.cell(xy + ahead * np.array([np.cos(heading), np.sin(heading)]))
@@ -290,13 +371,16 @@ class Pilot:
         if self.t <= self.use_until:
             keys |= {USE}
         keys |= self._turn(error)
+        peek = self._peek(xy, percept, error)
+        if peek:
+            return keys | {UP} if peek == "creep" and self.t % CREEP == 0 and abs(error) < np.radians(12) else keys
         if kind in (DOOR, LOCKED) and ahead < REACH and abs(error) < np.radians(30):
             return keys  # stand still and let the door open
-        if abs(error) < np.radians(35) and (ahead > 30 or abs(error) > np.radians(12)):
+        if abs(error) < np.radians(15 if brink else 35) and (ahead > 30 or abs(error) > np.radians(12)):
             keys |= {UP}
-            if abs(error) < np.radians(15) and ahead > 200:
+            if abs(error) < np.radians(15) and ahead > 200 and not brink:
                 keys |= {SHIFT}
-        return keys | self._sidestep(percept)
+        return keys if brink else keys | self._sidestep(percept)
 
 
 __all__ = ["Pilot", "CELL"]

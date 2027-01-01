@@ -104,7 +104,7 @@ was given away free but has no open licence, so you need the right to use it, an
    ```
 
 How well it plays: poorly. It walks, opens doors and fights, but rarely finishes. Chex Quest's E1M1 needs a blue and then a red key, and
-this player has no rule for keys yet. An earlier Chex network finished 2 of 48 test flights of E1M1 from pictures (26 died, 20 ran out of
+this player's rule for keys has not been flown there yet. An earlier Chex network finished 2 of 48 test flights of E1M1 from pictures (26 died, 20 ran out of
 the 300 s). `net_chex.pt` is a later one that finds more of E1M1's exit switch in pictures (76% of its columns against 65%) and has not yet been
 flown 48 times on this code. It trained on E1M2 to E1M5 and on pictures made before `chex.deh` was applied.
 
