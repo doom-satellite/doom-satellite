@@ -107,4 +107,6 @@ python -m doom_perception.standin --wad $WAD --demo &
 python -m doom_perception.play --wad $WAD --new-game
 ```
 
+The stand-in stops five seconds after the level ends and prints `exit` for a finish or `dead`.
+
 Tests, which need no WAD or engine build: `python -m unittest discover -s tests -t .`

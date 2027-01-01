@@ -8,6 +8,8 @@ import time
 from .env import DoomEnv, palette
 from .link import KEY, address, chunks
 
+AFTER = 150  # frames still sent once the level is over, for the player to see that it is
+
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
@@ -26,7 +28,7 @@ def main():
     out = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     for _ in range(50):
         env.step(labels=False)
-    due, result, begun = time.monotonic(), "time", not a.demo
+    due, result, begun, left = time.monotonic(), dict(result="time"), not a.demo, AFTER
     for seq in range(int(a.seconds * 30)):
         try:
             while True:
@@ -40,14 +42,17 @@ def main():
             pass
         s = env.step(labels=False)
         begun = begun or bool(s.playing)
-        if begun and (s.dead or not s.in_level or s.map != a.map):
-            result = "dead" if s.dead else "exit"
-            break
+        if left < AFTER or begun and (s.dead or not s.in_level or s.map != a.map):
+            if left == AFTER:
+                result = dict(result="dead" if s.dead else "exit", seconds=round(seq / 30, 1))
+            left -= 1
+            if left == 0:
+                break
         for d in chunks(seq, env.pixels, pal):
             out.sendto(d, to)
         due += 1 / 30
         time.sleep(max(0, due - time.monotonic()))
-    print(json.dumps(dict(result=result, seconds=round(seq / 30, 1), kills=s.kills, health=s.health)))
+    print(json.dumps(result))
 
 
 if __name__ == "__main__":
