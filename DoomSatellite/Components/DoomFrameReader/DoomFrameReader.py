@@ -13,6 +13,9 @@ Also receives the native 320x200 frame that Components.FrameStreamer on DoomFlig
 (DOOM_STREAM_BIND, default 0.0.0.0:50601, "none" to disable), reassembles each frame by sequence number and byte
 offset on a daemon thread, tolerates loss (an incomplete frame is retired when a newer one starts) and forwards the
 complete frames and their palettes to the same viewer sink. Counters and the 10 s frame rate go to the console.
+The stream port is open to the network, so a chunk is taken only if it is exactly one FrameStreamer can send
+(STREAM_WIDTH x STREAM_HEIGHT, on the chunk grid, the right length for its place); anything else is counted in
+``refused`` and nothing is allocated for it. A frame is complete when every chunk of the grid has arrived.
 """
 import os
 import socket
@@ -20,6 +23,7 @@ import struct
 import sys
 import threading
 import time
+import traceback
 
 from DoomFrameReaderBaseAc import DoomFrameReaderBase
 
@@ -39,23 +43,29 @@ CHUNK_KIND_PALETTE = 1
 STREAM_DEFAULT_BIND = "0.0.0.0:50601"
 STREAM_STATUS_SECONDS = 10.0
 STREAM_LATE_WINDOW = 8  # chunks this far behind the current frame are stragglers; further back = sender restarted
+# The only frame FrameStreamer sends (Doom.FRAME_WIDTH x Doom.FRAME_HEIGHT) and its chunking: a datagram of at most
+# 1472 bytes, i.e. CHUNK_PAYLOAD_BYTES of pixels after the header, cut at multiples of that from offset 0
+STREAM_WIDTH = 320
+STREAM_HEIGHT = 200
+STREAM_FRAME_BYTES = STREAM_WIDTH * STREAM_HEIGHT
+STREAM_CHUNK_BYTES = 1472 - CHUNK_HEADER.size
+STREAM_CHUNKS = -(-STREAM_FRAME_BYTES // STREAM_CHUNK_BYTES)
+STREAM_REPORTED_ERRORS = 5  # tracebacks printed for datagrams that raised; later ones are only counted
 
 
 class StreamFrame:
     """One native frame being reassembled from FrameStreamer chunks"""
 
-    __slots__ = ("seq", "width", "height", "pixels", "received", "palette")
+    __slots__ = ("seq", "pixels", "chunks", "palette")
 
-    def __init__(self, seq, width, height):
+    def __init__(self, seq):
         self.seq = seq
-        self.width = width
-        self.height = height
-        self.pixels = bytearray(width * height)
-        self.received = 0
+        self.pixels = bytearray(STREAM_FRAME_BYTES)
+        self.chunks = set()  # index on the chunk grid of every pixel chunk stored
         self.palette = None
 
     def complete(self):
-        return self.palette is not None and self.received >= len(self.pixels)
+        return self.palette is not None and len(self.chunks) == STREAM_CHUNKS
 
 
 class DoomFrameReader(DoomFrameReaderBase):
@@ -79,9 +89,14 @@ class DoomFrameReader(DoomFrameReaderBase):
         # Native 320x200 stream from Components.FrameStreamer (raw UDP chunks), reassembled on a daemon thread
         self.stream_frames = 0
         self.stream_incomplete = 0
+        self.stream_refused = 0
+        self.stream_errors = 0
         self.stream_chunks = 0
         self.stream_bytes = 0
         self.stream_last_seq = None
+        self.stream_current = None  # StreamFrame being reassembled
+        self.stream_window_start = time.monotonic()
+        self.stream_window_frames = 0
         stream_bind = os.environ.get("DOOM_STREAM_BIND", STREAM_DEFAULT_BIND)
         if stream_bind and stream_bind != "none":
             host, _, port = stream_bind.rpartition(":")
@@ -92,48 +107,71 @@ class DoomFrameReader(DoomFrameReaderBase):
             threading.Thread(target=self._stream_loop, name="frameStream", daemon=True).start()
 
     def _stream_loop(self):
-        """Reassemble FrameStreamer chunks by (seq, offset); a newer frame retires an incomplete older one"""
-        current = None
-        window_start = time.monotonic()
-        window_frames = 0
+        """Receive FrameStreamer chunks for ever: no datagram may end this thread, or the frame path stops for good"""
         while True:
-            data = self.stream_sock.recv(2048)
-            if len(data) < CHUNK_HEADER.size:
-                continue
-            magic, seq, width, height, offset, length, kind, _flags = CHUNK_HEADER.unpack_from(data)
-            payload = data[CHUNK_HEADER.size: CHUNK_HEADER.size + length]
-            if magic != CHUNK_MAGIC or len(payload) != length or width == 0 or height == 0:
-                continue
-            self.stream_chunks += 1
-            self.stream_bytes += len(data)
-            if current is None or seq != current.seq:
-                if current is not None and not current.complete():
-                    behind = (current.seq - seq) & 0xFFFFFFFF
-                    if 0 < behind < STREAM_LATE_WINDOW:
-                        continue  # late chunk of a frame already superseded
-                    self.stream_incomplete += 1  # newer frame, or the sender restarted its sequence
-                current = StreamFrame(seq, width, height)
-            if kind == CHUNK_KIND_PALETTE:
-                current.palette = bytes(payload[:PALETTE_BYTES])
-            elif kind == CHUNK_KIND_PIXELS and offset + length <= len(current.pixels):
-                current.pixels[offset: offset + length] = payload
-                current.received += length
-            if current.complete():
-                self.stream_frames += 1
-                window_frames += 1
-                self.stream_last_seq = current.seq
-                self._forward(FRAME_HEADER.pack(PALETTE_MAGIC, current.seq, 256, 3) + current.palette)
-                self._forward(FRAME_HEADER.pack(FRAME_MAGIC, current.seq, current.width, current.height)
-                              + bytes(current.pixels))
-                current = None
-                now = time.monotonic()
-                if now - window_start >= STREAM_STATUS_SECONDS:
-                    fps = window_frames / (now - window_start)
-                    print(f"frameStream: frames={self.stream_frames} incomplete={self.stream_incomplete} "
-                          f"chunks={self.stream_chunks} bytes={self.stream_bytes} lastSeq={self.stream_last_seq} "
-                          f"{fps:.1f} fps", flush=True)
-                    window_start = now
-                    window_frames = 0
+            try:
+                self._stream_chunk(self.stream_sock.recv(2048))
+            except Exception as error:  # pylint: disable=broad-except
+                self.stream_errors += 1
+                if self.stream_errors <= STREAM_REPORTED_ERRORS:
+                    traceback.print_exc()
+                    sys.stderr.flush()
+                if isinstance(error, OSError):
+                    time.sleep(0.1)  # a failing socket must not spin this thread
+
+    def _stream_chunk(self, data):
+        """Reassemble by (seq, offset); a newer frame retires an incomplete older one"""
+        if len(data) < CHUNK_HEADER.size:
+            self.stream_refused += 1
+            return
+        magic, seq, width, height, offset, length, kind, _flags = CHUNK_HEADER.unpack_from(data)
+        if kind == CHUNK_KIND_PALETTE:
+            expected = PALETTE_BYTES if offset == 0 else None
+        elif kind == CHUNK_KIND_PIXELS and offset % STREAM_CHUNK_BYTES == 0 and offset < STREAM_FRAME_BYTES:
+            expected = min(STREAM_CHUNK_BYTES, STREAM_FRAME_BYTES - offset)
+        else:
+            expected = None
+        if (magic != CHUNK_MAGIC or (width, height) != (STREAM_WIDTH, STREAM_HEIGHT) or length != expected
+                or len(data) != CHUNK_HEADER.size + length):
+            self.stream_refused += 1
+            return
+        payload = data[CHUNK_HEADER.size:]
+        self.stream_chunks += 1
+        self.stream_bytes += len(data)
+        current = self.stream_current
+        if (current is None and self.stream_last_seq is not None
+                and (self.stream_last_seq - seq) & 0xFFFFFFFF < STREAM_LATE_WINDOW):
+            return  # late or repeated chunk of a frame already forwarded, or of one before it
+        if current is None or seq != current.seq:
+            if current is not None and not current.complete():
+                behind = (current.seq - seq) & 0xFFFFFFFF
+                if 0 < behind < STREAM_LATE_WINDOW:
+                    return  # late chunk of a frame already superseded
+                self.stream_incomplete += 1  # newer frame, or the sender restarted its sequence
+            current = self.stream_current = StreamFrame(seq)
+        if kind == CHUNK_KIND_PALETTE:
+            current.palette = payload
+        else:
+            # A chunk delivered twice is stored twice and counted once, so it cannot stand in for one that was lost
+            current.pixels[offset: offset + length] = payload
+            current.chunks.add(offset // STREAM_CHUNK_BYTES)
+        if current.complete():
+            self.stream_frames += 1
+            self.stream_window_frames += 1
+            self.stream_last_seq = current.seq
+            self._forward(FRAME_HEADER.pack(PALETTE_MAGIC, current.seq, 256, 3) + current.palette)
+            self._forward(FRAME_HEADER.pack(FRAME_MAGIC, current.seq, STREAM_WIDTH, STREAM_HEIGHT)
+                          + bytes(current.pixels))
+            self.stream_current = None
+            now = time.monotonic()
+            if now - self.stream_window_start >= STREAM_STATUS_SECONDS:
+                fps = self.stream_window_frames / (now - self.stream_window_start)
+                print(f"frameStream: frames={self.stream_frames} incomplete={self.stream_incomplete} "
+                      f"refused={self.stream_refused} errors={self.stream_errors} "
+                      f"chunks={self.stream_chunks} bytes={self.stream_bytes} lastSeq={self.stream_last_seq} "
+                      f"{fps:.1f} fps", flush=True)
+                self.stream_window_start = now
+                self.stream_window_frames = 0
 
     def _forward(self, payload):
         """Best-effort datagram to the viewer; a missing viewer is not an error"""
