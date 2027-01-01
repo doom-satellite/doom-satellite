@@ -47,12 +47,40 @@ and 1.1 s after its last press datagram.
 One second is a compromise that prefers letting go: at 30 engine tics a second it is 30 tics of a key held after its
 sender died.
 
+### A key-up lost on the way to the engine
+
+The hub link to DoomFlight is UDP and the engine does not answer, so a key-up lost there would leave the key down
+however often its sender repeats the release: the bridge forwards a release once. Every key-up the bridge sends
+(release by the sender, time-out, stop) is therefore sent again `KEY_UP_REPEATS` = 3 times, `KEY_UP_REPEAT_SECONDS`
+= 0.3 s apart: a key whose key-up, or any one repeat, was lost is up 0.3 s later, and a link outage of up to 0.9 s
+after the release is survived.
+
+What a repeated key-up costs in the engine (`I_GetEvent`, `i_input.c`): it reads its key queue once per tic and stops
+after the first key-up, so every key-up, also one for a key that is already up, holds the events behind it back by
+one tic (33 ms). Otherwise a key-up for a key that is up changes nothing. So:
+
+- **One repeat at a time.** Repeats of all keys together are at least `KEY_UP_GAP_SECONDS` = 0.05 s (1.5 tics) apart,
+  the longest-due first. No more than one repeat is then waiting in an engine that keeps up, and a real key is held
+  back by at most one tic. With many keys released at once the later repeats are late rather than bunched: for all
+  eleven play keys the last repeat leaves about 1.5 s after the release.
+- **Never after a newer press.** A press of the key withdraws its repeats before the key-down is sent, on the same
+  thread, so a quick release and press of one key leaves it down. (UDP could still deliver the two out of order;
+  on the point-to-point cable it does not.)
+- **Queue.** The engine's queue holds 64 events and drops what does not fit. Three repeats for each of eleven keys
+  are 33 events over 1.5 s; an engine that stalls for that long while all keys are released and pressed again can
+  overflow (`KeyQueueOverflow`), as it can without the repeats.
+
+A lost key-**down** is not repaired: the key has no effect until it is released and pressed again. Repeating
+key-downs is not safe with this firmware (see above).
+
 ### Orderly stop
 
 When the coprocessor is stopped with SIGTERM or SIGINT, `fsw_main.py` calls `DoomKeyBridge.stop()` after the rate
 groups have stopped and before the topology is torn down, so the ports and the hub link still work. The listener
-thread, which owns the held keys, sends the key-up of each, closes its socket and ends; `stop()` waits up to 1 s for
-it and then 0.1 s for the hub's UDP socket to send, which bounds the delay of a stop at 1.1 s. The time-out event is
+thread, which owns the held keys, sends the key-up of each, and then again `KEY_UP_REPEATS` times at
+`KEY_UP_REPEAT_SECONDS`, together with the repeats still owed for keys released shortly before; then it closes its
+socket and ends. `stop()` waits up to 2 s for it and then 0.1 s for the hub's UDP socket to send: a stop with keys to
+release takes about 1 s, one without is not delayed. The time-out event is
 not raised for these releases.
 
 ### Not covered here

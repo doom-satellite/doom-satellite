@@ -19,6 +19,7 @@ import sys
 import time
 
 import pytest
+from unittest import mock
 
 REPOSITORY = pathlib.Path(__file__).resolve().parents[5]
 FSW_MAIN = pathlib.Path(os.environ.get("DOOM_COPROCESSOR_MAIN", REPOSITORY / "build-artifacts/python/fsw_main.py"))
@@ -33,6 +34,10 @@ PLAY_KEYS = (0xAD, 0xAF, 0xAC, 0xAE, 0xA0, 0xA1, 0xA2, 0xA3, 0xB6, 0x1B, 0x0D)
 KEY_TIMEOUT_SECONDS = 1.0
 CHECK_SECONDS = 0.1
 # A time-out release leaves the bridge this long after the last press datagram, with 0.1 s of slack for a loaded machine
+# Every key-up is sent again this many times, this far apart, at least the gap after any other repeat
+KEY_UP_REPEATS = 3
+KEY_UP_REPEAT_SECONDS = 0.3
+KEY_UP_GAP_SECONDS = 0.05
 RELEASE_WINDOW = (KEY_TIMEOUT_SECONDS, KEY_TIMEOUT_SECONDS + CHECK_SECONDS + 0.1)
 
 
@@ -51,6 +56,7 @@ class Bridge:
             ports.append(probe.getsockname()[1])
             probe.close()
         self.key_address = ("127.0.0.1", ports[1])
+        self.up = set()  # codes whose last hub call was a key-up
         self.process = subprocess.Popen(
             [sys.executable, str(FSW_MAIN), "-a", "127.0.0.1", "-p", str(self.hub.getsockname()[1]),
              "-u", str(ports[0]), "-k", f"127.0.0.1:{ports[1]}", "-s", "none"],
@@ -89,7 +95,10 @@ class Bridge:
         (sender or self.keys).sendto(KEY.pack(magic, pressed, code), self.key_address)
 
     def collect(self, seconds):
-        """Hub transmissions of the next `seconds`: (monotonic time, 'down' / 'up' / 'event', key code or None)"""
+        """Hub transmissions of the next `seconds`: (monotonic time, kind, key code or None).
+
+        The kind is 'down', 'up', 'again' for a key-up that follows a key-up of the same key, or 'event'.
+        """
         seen = []
         end = time.monotonic() + seconds
         while True:
@@ -104,13 +113,37 @@ class Bridge:
             kind, port, size = HUB_PORT_CALL.unpack_from(data)
             if kind == HUB_TYPE_PORT:
                 assert size == 1 and len(data) == HUB_PORT_CALL.size + 1 and port in (DOWN, UP)
-                seen.append((time.monotonic(), "down" if port == DOWN else "up", data[-1]))
+                code = data[-1]
+                seen.append((time.monotonic(), "down" if port == DOWN else "again" if code in self.up else "up", code))
+                (self.up.discard if port == DOWN else self.up.add)(code)
             elif kind == HUB_TYPE_EVENT:
                 seen.append((time.monotonic(), "event", None))
 
 
 def calls(seen, what=None):
-    return [(kind, code) for _, kind, code in seen if kind != "event" and what in (None, kind)]
+    """The key changes in `seen`, without the repeated key-ups; or the entries of kind `what`"""
+    return [(kind, code) for _, kind, code in seen
+            if (kind == what if what else kind in ("down", "up"))]
+
+
+def engine_keys(seen, lost):
+    """What the engine is left with if the hub datagram `lost` (an index into the key calls of `seen`) never arrives.
+
+    Returns {code: time of the call that last changed the key to up} for the keys that end up, and the set of keys
+    that end down.
+    """
+    down, up = set(), {}
+    keys = [entry for entry in seen if entry[1] != "event"]
+    for index, (when, kind, code) in enumerate(keys):
+        if index == lost:
+            continue
+        if kind == "down":
+            down.add(code)
+            up.pop(code, None)
+        elif code in down or code not in up:
+            down.discard(code)
+            up[code] = when
+    return up, down
 
 
 @pytest.fixture
@@ -141,7 +174,8 @@ def test_confirmed_key_is_pressed_once_and_stays_held(bridge):
     assert calls(hold(bridge, 3 * KEY_TIMEOUT_SECONDS, confirm=[FORWARD])) == [("down", FORWARD)]
     bridge.send(0, FORWARD)
     assert calls(bridge.collect(0.3)) == [("up", FORWARD)]
-    assert bridge.collect(RELEASE_WINDOW[1]) == []  # released once: no time-out release, no event, follows
+    # released once: no time-out release and no event follow, only the repeats of the key-up
+    assert bridge.collect(RELEASE_WINDOW[1]) == [(mock.ANY, "again", FORWARD)] * KEY_UP_REPEATS
 
 
 def test_unconfirmed_keys_are_released(bridge):
@@ -155,7 +189,7 @@ def test_unconfirmed_keys_are_released(bridge):
         if kind == "up":
             assert RELEASE_WINDOW[0] <= when - quiet_from <= RELEASE_WINDOW[1]
     assert [kind for _, kind, _ in seen].count("event") == 1  # KeysTimedOut
-    assert bridge.collect(0.5) == []
+    assert calls(bridge.collect(0.5)) == []
 
     # A sender that comes back presses its key again with its next repeat
     bridge.send(1, FIRE)
@@ -217,7 +251,95 @@ def test_duplicates_are_not_forwarded(bridge):
     assert sorted(seen) == sorted(("up", code) for code in PLAY_KEYS if code != FIRE)
     for code in PLAY_KEYS:
         bridge.send(0, code)
+    assert calls(bridge.collect(0.5)) == []
+
+
+def drain(bridge):
+    """Wait out the repeats of the start-up probe's key-up"""
+    bridge.collect(KEY_UP_REPEATS * KEY_UP_REPEAT_SECONDS + 0.2)
+
+
+def test_key_up_is_repeated(bridge):
+    """A release is followed by three more key-ups of that key, 0.3 s apart, and then by nothing"""
+    drain(bridge)
+    bridge.send(1, FIRE)
+    bridge.send(0, FIRE)
+    seen = bridge.collect(2.0)
+    assert [(kind, code) for _, kind, code in seen] == [("down", FIRE), ("up", FIRE)] + [("again", FIRE)] * 3
+    times = [when for when, kind, _ in seen if kind != "down"]
+    for earlier, later in zip(times, times[1:]):
+        assert KEY_UP_REPEAT_SECONDS - 0.05 <= later - earlier <= KEY_UP_REPEAT_SECONDS + 0.15
+
+
+@pytest.mark.parametrize("release", ["sender", "time-out", "stop"])
+def test_any_one_lost_key_up_leaves_no_key_down(bridge, release):
+    """Two keys released by their sender, by the time-out or by a stop: whichever one hub datagram is lost, both keys
+    are up in the engine, and no later than 0.5 s after the bridge let them go"""
+    drain(bridge)
+    bridge.send(1, FORWARD)
+    bridge.send(1, FIRE)
+    seen = bridge.collect(0.2)
+    if release == "sender":
+        bridge.send(0, FORWARD)
+        bridge.send(0, FIRE)
+    elif release == "stop":
+        bridge.process.send_signal(signal.SIGTERM)
+    seen += bridge.collect(3.0)
+    if release == "stop":
+        assert bridge.process.wait(timeout=10) == 0
+    keys = [entry for entry in seen if entry[1] != "event"]
+    assert sorted(calls(keys, "up")) == [("up", FIRE), ("up", FORWARD)]
+    assert sorted(calls(keys, "again")) == sorted([("again", FIRE), ("again", FORWARD)] * KEY_UP_REPEATS)
+    let_go = min(when for when, kind, _ in keys if kind == "up")
+    for lost in range(len(keys)):
+        up, down = engine_keys(keys, lost)
+        if keys[lost][1] == "down":
+            continue  # a lost key-down is a key that was never pressed: up, which is the safe side
+        assert down == set(), f"key-up {lost} lost"
+        assert max(up.values()) - let_go <= 0.5, f"key-up {lost} lost"
+    # and the harness does see a stuck key when there are no repeats
+    assert engine_keys([entry for entry in keys if entry[1] != "again"], 2)[1] != set()
+
+
+@pytest.mark.parametrize("gap", [0.0, 0.02, 0.2, 0.4, 0.7])
+def test_no_key_up_follows_a_newer_press(bridge, gap):
+    """A key released and pressed again `gap` seconds later, before, between and around its repeats: it stays down"""
+    drain(bridge)
+    bridge.send(1, FIRE)
+    bridge.send(0, FIRE)
+    seen = bridge.collect(gap) if gap else []
+    bridge.send(1, FIRE)
+    seen += hold(bridge, 2.0, confirm=[FIRE])
+    keys = [(kind, code) for _, kind, code in seen if kind != "event"]
+    assert keys.count(("down", FIRE)) == 2 and keys[-1] == ("down", FIRE)
+    assert keys.count(("up", FIRE)) == 1
+    assert len(keys) == 3 + int(gap / KEY_UP_REPEAT_SECONDS + 0.1)  # only the repeats that were due before the press
+    # the second release is repeated in full
+    bridge.send(0, FIRE)
+    assert [kind for _, kind, _ in bridge.collect(1.5) if kind != "event"] == ["up"] + ["again"] * KEY_UP_REPEATS
+
+
+def test_repeats_do_not_bunch_or_delay_keys(bridge):
+    """All play keys released at once: their repeats leave one at a time, and a key pressed meanwhile is not held up"""
+    drain(bridge)
+    for code in PLAY_KEYS:
+        bridge.send(1, code)
+    bridge.collect(0.2)
+    for code in PLAY_KEYS:
+        bridge.send(0, code)
+    seen = bridge.collect(0.5)
+    sent = time.monotonic()
+    bridge.send(1, PROBE)
+    bridge.send(0, PROBE)
+    seen += bridge.collect(2.5)
+    assert sorted(calls(seen, "again")) == sorted([("again", code) for code in PLAY_KEYS] * KEY_UP_REPEATS
+                                                  + [("again", PROBE)] * KEY_UP_REPEATS)
+    again = [when for when, kind, _ in seen if kind == "again"]
+    assert min(later - earlier for earlier, later in zip(again, again[1:])) >= KEY_UP_GAP_SECONDS - 0.02
+    probe = [when for when, kind, code in seen if code == PROBE and kind in ("down", "up")]
+    assert len(probe) == 2 and probe[1] - sent < 0.05
     assert bridge.collect(0.5) == []
+
 
 
 def test_time_out_can_be_set():
@@ -248,6 +370,58 @@ def test_orderly_stop_releases_the_held_keys(bridge, stop):
     assert bridge.process.wait(timeout=10) == 0
     assert time.monotonic() - stopped_at < 5
     assert "2 held key(s) released" in bridge.process.stdout.read()
+
+
+@pytest.mark.parametrize("gap", [0.0, 0.001, 0.005, 0.01, 0.02, 0.05, 0.1, 0.3])
+@pytest.mark.parametrize("second", [signal.SIGTERM, signal.SIGINT])
+def test_second_signal_does_not_cut_the_stop_short(bridge, gap, second):
+    """SIGTERM and a second signal `gap` seconds later, all play keys held: every key-up leaves, exit status 0"""
+    for code in PLAY_KEYS:
+        bridge.send(1, code)
+    assert sorted(calls(bridge.collect(0.3))) == sorted(("down", code) for code in PLAY_KEYS)
+    bridge.process.send_signal(signal.SIGTERM)
+    time.sleep(gap)
+    bridge.process.send_signal(second)
+    assert sorted(calls(bridge.collect(0.9))) == sorted(("up", code) for code in PLAY_KEYS)
+    assert bridge.process.wait(timeout=10) == 0
+    output = bridge.process.stdout.read()
+    assert f"{len(PLAY_KEYS)} held key(s) released" in output and "Exiting..." in output
+    assert "KeyboardInterrupt" not in output
+
+
+def test_kill_ends_a_stop_in_progress(bridge):
+    """The signals are held during the stop, so SIGKILL must still end it"""
+    bridge.send(1, FORWARD)
+    assert calls(bridge.collect(0.3)) == [("down", FORWARD)]
+    bridge.process.send_signal(signal.SIGTERM)
+    bridge.process.send_signal(signal.SIGKILL)
+    assert bridge.process.wait(timeout=2) == -signal.SIGKILL
+
+
+@pytest.mark.parametrize("stop", [signal.SIGTERM, signal.SIGINT])
+def test_signal_during_start_up_stops_in_order(stop):
+    """A signal at any time in the first 0.4 s ends the process by itself; once fsw_main.py runs, in order"""
+    if not FSW_MAIN.exists():
+        pytest.skip(f"{FSW_MAIN} not built")
+    results = []
+    for run in range(20):
+        process = subprocess.Popen([sys.executable, str(FSW_MAIN), "-a", "127.0.0.1", "-p", "9", "-u", "0",
+                                    "-k", "127.0.0.1:0", "-s", "none"], cwd=FSW_MAIN.parent,
+                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        time.sleep(run * 0.02)
+        process.send_signal(stop)
+        try:
+            output, _ = process.communicate(timeout=10)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            output = "still running\n" + process.communicate()[0]
+        # Until Python has run the first lines of fsw_main.py the signal has the action Python gives it (exit status
+        # -stop or 1); from "Hit Ctrl-C to quit" on the stop must be in order
+        bad = ("still running" in output or "KeyboardInterrupt" in output and process.returncode == 0
+               or "Hit Ctrl-C to quit" in output and process.returncode != 0)
+        results.append((run, process.returncode, bad))
+    assert [result for result in results if result[2]] == []
+    assert [result[1] for result in results[10:]] == [0] * 10
 
 
 @pytest.mark.parametrize("stop", [signal.SIGTERM, signal.SIGINT])
