@@ -66,6 +66,13 @@ class NextLevel(unittest.TestCase):
     def test_death_is_not_a_level(self):
         self.assertEqual(self.run_with([picture({**HAD, "health": 0})])[0], "no next level")
 
+    def test_dying_while_the_start_is_checked_is_death(self):
+        self.assertEqual(self.run_with([picture(HAD), *self.level(moving=True), picture({**HAD, "health": 0})])[0], "died")
+
+    def test_what_the_step_aside_picks_up_does_not_count(self):
+        *still, moved = self.level()
+        self.assertEqual(self.run_with([picture(HAD), *still, picture({**HAD, "ammo": 40}, 9)])[0], "started")
+
     def test_a_restart_ends_it_whenever_it_comes(self):
         pictures = [picture(GONE)] * 3 + [picture(HAD)] + self.level()
         for at in range(2, len(pictures) + 1):
@@ -77,6 +84,10 @@ class NextLevel(unittest.TestCase):
 
 
 class Carried(unittest.TestCase):
+    def test_digits_lost_as_the_last_picture_melts_are_not_missed(self):
+        had = play.most([HAD, {**HAD, "health": 8}, {**HAD, "health": None, "ammo": 3}])
+        self.assertEqual(had, HAD)
+
     def test_same_or_less_is_believed(self):
         self.assertTrue(play.carried(HAD, HAD))
         self.assertTrue(play.carried({**HAD, "health": 60}, HAD))

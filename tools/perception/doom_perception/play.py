@@ -105,8 +105,16 @@ def next_level(keys, frames, hud, had):
             break
     else:
         return "no next level"
-    started = level_started(keys, frames, hud, had)
+    started = any(level_started(keys, frames, hud, had) for _ in range(3))  # enemies near the start move the view
+    frame = wait(frames, 0.1)
+    if not started and frame is not None and hud.read(frame)["health"] == 0:
+        return "died"
     return "game restarted" if frames.restarts != restarts else "started" if started else "no next level"
+
+
+def most(bars):
+    """The most of each number: the melting of the last picture takes digits away."""
+    return {k: max(b[k] or 0 for b in bars) for k in bars[0]}
 
 
 def carried(numbers, had):
@@ -126,7 +134,7 @@ def level_started(keys, frames, hud, had=None):
     after = [wait(frames, 0.5) for _ in range(2)]
     if any(v is None for v in views + after):
         return False
-    numbers = hud.read(views[-1])
+    numbers = hud.read(views[-2])  # before the key: a step aside can pick something up
     *before, moved, settled = [(a[:VIEW_H] != b[:VIEW_H]).mean() for a, b in [*zip(views, views[1:]), after]]
     fresh = (numbers["health"], numbers["ammo"]) == (100, 50) if had is None else carried(numbers, had)
     return fresh and max(*before, settled) < 0.1 and moved > 0.2
@@ -178,7 +186,8 @@ def main():
     where = pilot = None
     log = open(a.log, "w", buffering=1) if a.log else None
     spent, last, skipped, over, result = deque(maxlen=100_000), None, 0, 0, "stopped"
-    finished, had = 0, None  # levels finished, and the last status bar read in this one
+    finished, had = 0, deque(maxlen=30)  # levels finished, and the last status bars read in this one
+    dead = False  # health 0 was the last number read
     begun = heard = time.monotonic()
     try:
         for s in STOPS:
@@ -222,19 +231,28 @@ def main():
             if pilot.lost:
                 result = "lost"
                 break
-            over, had = (0, numbers) if numbers["health"] else (over + 1, had)
+            if dead and (numbers["health"], numbers["ammo"]) == (100, 50):  # Use was held, and that starts the level again
+                result = "died"
+                break
+            dead = numbers["health"] == 0 or dead and numbers["health"] is None
+            over = 0 if numbers["health"] else over + 1
+            if not over:
+                had.append(numbers)
             last = seq
             done = time.monotonic()
             spent.append(done - t)
             if over > 60:  # dead, or the status bar is gone because the level is finished
                 result = "died" if numbers["health"] == 0 else "level finished" if a.new_game else "status bar gone"
+                if (frame == hud.title).mean() > 0.5:
+                    result = "game restarted"  # without a new sequence: the title is what a Reset command shows
                 finished += result == "level finished"
-                if result != "level finished" or a.one_level or had is None:
+                if result != "level finished" or a.one_level or not had:
                     break
-                result = next_level(keys, frames, hud, had)
+                result = next_level(keys, frames, hud, most(had))
                 if result != "started":
                     break
-                where = pilot = last = had = None  # a new map, from the start; the key delay is measured again
+                where = pilot = last = None  # a new map, from the start; the key delay is measured again
+                had.clear()
                 over, result, heard = 0, "stopped", time.monotonic()
                 continue
             if log:

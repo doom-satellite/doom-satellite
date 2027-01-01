@@ -24,7 +24,8 @@ def _patch(data):
 
 class Hud:
     def __init__(self, wad):
-        lumps = {n: d for n, d in wad_lumps(wad) if n.startswith("STTNUM")}
+        lumps = {n: d for n, d in wad_lumps(wad) if n.startswith("STTNUM") or n == "TITLEPIC"}
+        self.title = _patch(lumps["TITLEPIC"])[0] if "TITLEPIC" in lumps else -1
         self.digits = [_patch(lumps[f"STTNUM{i}"]) for i in range(10)]
         self.width = self.digits[0][0].shape[1]
 
