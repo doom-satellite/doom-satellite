@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include "d_loop.h"
 #include "doomgeneric.h"
 #include "doomstat.h"
@@ -278,15 +279,47 @@ static void label_slime(void) {
 
 const unsigned char* env_slime(void) { return &slime[0][0]; }
 
-void env_init(const char* wad, int episode, int map, int skill) {
+int deh_apply(const char* text, size_t size, char* why, size_t why_size);
+static char init_error[200];
+
+const char* env_error(void) { return init_error; }
+
+// Chex Quest is DOOM's program with chex.deh applied, and is told by its file name, as the engine tells it.
+static int patch_chex(const char* wad) {
+    static char text[65536], why[120];
+    char path[1024];
+    const char* name = strrchr(wad, '/');
+    name = name ? name + 1 : wad;
+    if (strcasecmp(name, "chex.wad"))
+        return 0;
+    if (snprintf(path, sizeof path, "%.*schex.deh", (int)(name - wad), wad) >= (int)sizeof path)
+        return snprintf(init_error, sizeof init_error, "the path to chex.wad is too long"), 1;
+    FILE* f = fopen(path, "rb");
+    size_t size = f ? fread(text, 1, sizeof text, f) : 0;
+    int bad = !f || ferror(f) || size == sizeof text;
+    if (f)
+        fclose(f);
+    if (bad)
+        return snprintf(init_error, sizeof init_error, "%s is needed beside chex.wad and is missing, unreadable or over %d bytes", path, (int)sizeof text - 1), 1;
+    int line = deh_apply(text, size, why, sizeof why);
+    if (line)
+        snprintf(init_error, sizeof init_error, "%.40s line %d: %s", path + (strlen(path) > 40 ? strlen(path) - 40 : 0), line, why);
+    return line;
+}
+
+// Returns 0 once the engine is running, else nonzero with the reason in env_error().
+int env_init(const char* wad, int episode, int map, int skill) {
     static char e[4], m[4], k[4];
     static char* argv[] = {"doom", "-iwad", 0, "-nosound", "-skill", k, "-warp", e, m, 0};
+    if (patch_chex(wad))
+        return 1;
     argv[2] = strdup(wad);
     snprintf(e, sizeof e, "%d", episode);
     snprintf(m, sizeof m, "%d", map);
     snprintf(k, sizeof k, "%d", skill);
     singletics = true;  // one game tic per frame, as DoomEngine runs it on the Teensy
     doomgeneric_Create(episode ? 9 : 4, argv);  // without a level it runs the demo loop, as the Teensy does at boot
+    return 0;
 }
 
 void env_key(int pressed, int code) {

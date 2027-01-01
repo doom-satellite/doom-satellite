@@ -83,6 +83,8 @@ been rerun as written.
 `games.py` holds what differs between the games: which textures are doors, which floors are slime, which switch art counts,
 and the training levels. Eleven of Chex Quest's `SW1` textures are bare walls and photographs; only the art named there is
 labelled as a switch or swapped in. The game is told by the WAD's file name, `chex.wad`, which needs `chex.deh` beside it.
+The engine is built without a DeHackEd reader, so `engine/deh.c` applies that patch to the thing and frame tables before the
+game starts: it is what makes the two common enemies strike only from close by. It stops at any line it cannot apply.
 Sprite and digit names are DOOM's, so the rest is shared. Chex Quest has its own network; pass it with `--weights`. Its E1M1
 is the test level. E1M6 and later are
 DOOM's levels left in the WAD and drawn with Chex Quest's art; they are used for training only.

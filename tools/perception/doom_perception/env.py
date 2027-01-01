@@ -65,7 +65,9 @@ class DoomEnv:
             fn.restype = C.POINTER(ctype)
             return np.ctypeslib.as_array(fn(), shape)
 
-        lib.env_init(str(wad).encode(), episode, map_, skill)
+        if lib.env_init(str(wad).encode(), episode, map_, skill):
+            lib.env_error.restype = C.c_char_p
+            raise ValueError(lib.env_error().decode(errors="replace"))
         look = game(wad)
         kept = lib.env_set_look(" ".join(look.doors).encode(), " ".join(look.slime).encode(), " ".join(look.switches).encode())
         if kept != len(look.switches) * 65536 + len(look.doors) * 256 + len(look.slime):
