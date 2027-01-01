@@ -23,7 +23,7 @@ sends the full-frame stream. Nothing has to be compiled for the player itself.
    fprime-get-doom -o doom1.wad
    ```
 
-2. Build and start the coprocessor in another terminal, from the top of the checkout (see section 6 of the top `README.md`). It takes
+2. Build the coprocessor as in section 6 of the top `README.md`, also after every pull, and start it in another terminal. It takes
    frames on 50601 and keys on 50602, and forwards whole frames to 50600. Only one program can read 50600, so close any viewer on it.
 
    ```bash
