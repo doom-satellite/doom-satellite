@@ -94,6 +94,8 @@ static int line_purpose(const line_t* line, int remote_door) {
 #define LOOK_LIMIT 16
 static char door_words[LOOK_LIMIT][9] = {"DOOR"};
 static int door_count = 1, slime_flats[LOOK_LIMIT], slime_count = -1;
+static char switch_words[LOOK_LIMIT][9];
+static int switch_count;
 
 static int drawn_as(const line_t* line, const char* word) {
     const side_t* side = &sides[line->sidenum[0]];
@@ -107,6 +109,20 @@ static int drawn_as(const line_t* line, const char* word) {
     return 0;
 }
 
+// With switch art named, a switch counts only where that art is what the picture shows.
+static int drawn_as_switch(const line_t* line) {
+    const side_t* side = &sides[line->sidenum[0]];
+    const int faces[] = {side->toptexture, side->midtexture, side->bottomtexture};
+    if (!switch_count) return drawn_as(line, "SW1") || drawn_as(line, "SW2");
+    for (int i = 0; i < 3; i++) {
+        const char* name = faces[i] > 0 ? textures[texturetranslation[faces[i]]] : "";
+        if (strncmp(name, "SW1", 3) && strncmp(name, "SW2", 3)) continue;
+        for (int j = 0; j < switch_count; j++)
+            if (!strncmp(name + 3, switch_words[j], 5)) return 1;
+    }
+    return 0;
+}
+
 // Secret doors and lifts that work by pushing the wall look like any other wall, so a picture cannot tell them apart.
 static int line_kind(const line_t* line, int remote_door) {
     const int kind = line_purpose(line, remote_door);
@@ -115,7 +131,7 @@ static int line_kind(const line_t* line, int remote_door) {
             if (drawn_as(line, door_words[i])) return kind;
         return WALL;
     }
-    if ((kind == SWITCH || kind == EXIT_SWITCH) && !drawn_as(line, "SW1") && !drawn_as(line, "SW2")) return WALL;
+    if ((kind == SWITCH || kind == EXIT_SWITCH) && !drawn_as_switch(line)) return WALL;
     return kind;
 }
 
@@ -233,20 +249,22 @@ static const char* next_word(const char* list, char* word) {
     return list;
 }
 
-// Space-separated door texture words and slime floor names. Call after env_init. Words past LOOK_LIMIT and floors the WAD
-// lacks are left out. Returns how many of each it kept, as doors * 256 + floors.
-int env_set_look(const char* doors, const char* slime_names) {
+// Space-separated door texture words, slime floor names and the switch art env_swap_switches may draw, named without
+// SW1 or SW2; none means all of it. Call after env_init. Words past LOOK_LIMIT and floors the WAD lacks are left out.
+// Returns how many of each it kept, as switches * 65536 + doors * 256 + floors.
+int env_set_look(const char* doors, const char* slime_names, const char* switches) {
     char word[9];
-    door_count = slime_count = 0;
+    door_count = slime_count = switch_count = 0;
+    while (switches && switch_count < LOOK_LIMIT && (switches = next_word(switches, word))) memcpy(switch_words[switch_count++], word, 9);
     while (doors && door_count < LOOK_LIMIT && (doors = next_word(doors, word))) memcpy(door_words[door_count++], word, 9);
     while (slime_names && slime_count < LOOK_LIMIT && (slime_names = next_word(slime_names, word)))
         if (W_CheckNumForName(word) >= 0) slime_flats[slime_count++] = R_FlatNumForName(word);
-    return door_count * 256 + slime_count;
+    return switch_count * 65536 + door_count * 256 + slime_count;
 }
 
 // Where green slime shows: visible pixels in each 4x4 cell. The floor's texture is what a picture can reveal, not its damage.
 static void label_slime(void) {
-    if (slime_count < 0) env_set_look("DOOR", "NUKAGE1 NUKAGE2 NUKAGE3");
+    if (slime_count < 0) env_set_look("DOOR", "NUKAGE1 NUKAGE2 NUKAGE3", 0);
     memset(slime, 0, sizeof slime);
     for (const visplane_t* p = visplanes; p < lastvisplane; p++) {
         int is_slime = 0;
@@ -332,11 +350,15 @@ void env_swap_switches(unsigned seed) {
     srand(seed);
     for (int i = 1; i < numtextures; i++) {
         const char* name = textures[i];
-        if (!strncmp(name, "SW1", 3) && n < 64) off[n++] = i;
-        if (!strncmp(name, "SW2", 3) && m < 64) on[m++] = i;
+        int drawn = !switch_count;
+        for (int j = 0; j < switch_count; j++) drawn |= !strncmp(name + 3, switch_words[j], 5);
+        if (drawn && !strncmp(name, "SW1", 3) && n < 64) off[n++] = i;
+        if (drawn && !strncmp(name, "SW2", 3) && m < 64) on[m++] = i;
     }
-    for (int i = 0; i < n; i++) texturetranslation[off[i]] = off[rand() % n];
-    for (int i = 0; i < m; i++) texturetranslation[on[i]] = on[rand() % m];
+    for (int i = 1; i < numtextures; i++)
+        if (n && !strncmp(textures[i], "SW1", 3)) texturetranslation[i] = off[rand() % n];
+    for (int i = 1; i < numtextures; i++)
+        if (m && !strncmp(textures[i], "SW2", 3)) texturetranslation[i] = on[rand() % m];
 }
 
 void env_bounds(float* box) {

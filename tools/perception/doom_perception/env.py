@@ -67,7 +67,8 @@ class DoomEnv:
 
         lib.env_init(str(wad).encode(), episode, map_, skill)
         look = game(wad)
-        if lib.env_set_look(" ".join(look.doors).encode(), " ".join(look.slime).encode()) != len(look.doors) * 256 + len(look.slime):
+        kept = lib.env_set_look(" ".join(look.doors).encode(), " ".join(look.slime).encode(), " ".join(look.switches).encode())
+        if kept != len(look.switches) * 65536 + len(look.doors) * 256 + len(look.slime):
             raise ValueError(f"{wad} lacks a slime floor of {look.name}, or {look.name} names more than the engine keeps")
         self.pixels = view("env_pixels", C.c_ubyte, (H, W))
         self.masks = view("env_masks", C.c_ubyte, (VIEW_H, W))
