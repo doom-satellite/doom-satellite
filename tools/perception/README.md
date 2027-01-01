@@ -56,6 +56,50 @@ It ends with one line of results: `level finished`, `died`, `no frames`, `lost` 
 `stopped`. If it says "the level did not start", run it again. After a finish the game waits on the score screen; `--new-game` starts
 E1M1 again. `ms_p95` above 33 means it could not keep up with every frame.
 
+## Play Chex Quest
+
+A Linux stand-in only: `chex.wad` is 12.4 MB and does not fit the Teensy's 6.9 MB WAD partition. Chex Quest belongs to General Mills. It
+was given away free but has no open licence, so you need the right to use it, and the two game files must never be committed.
+
+1. Get `chex.wad` from a Chex Quest 1 CD, or with `fprime-get-doom --game chex` of `lib/fprime-stress`, and `chex.deh` from
+   `chexdeh.zip` in the idgames archive (`themes/chex/`). Put both in one directory and check them:
+
+   ```bash
+   ls -l chex.wad chex.deh      # 12361532 and 20367 bytes
+   sha256sum chex.wad chex.deh
+   # d8eb5277918883f490fb1a4be3c9a8588df2dbaee6dc4beb8df4929148bbffb1  chex.wad
+   # 8c0345089fb227fa7f71c25a6c6e31ff5bd4bea0580f286cd74e05918d72dd40  chex.deh
+   ```
+
+2. Set up the player and build the engine, once:
+
+   ```bash
+   git submodule update --init --recursive lib/fprime-stress
+   cd tools/perception
+   python3 -m venv venv && . venv/bin/activate
+   pip install -r requirements.txt --extra-index-url https://download.pytorch.org/whl/cpu
+   bash engine/build.sh
+   ```
+
+3. In one terminal, start the stand-in for the Teensy. It runs the game's demo loop and stops with a message if `chex.deh` is missing:
+
+   ```bash
+   . venv/bin/activate
+   python -m doom_perception.standin --wad /path/to/chex.wad --demo
+   ```
+
+4. In a second terminal, start the player. It starts E1M1 through the menus and plays until it finishes, dies or Ctrl-C:
+
+   ```bash
+   . venv/bin/activate
+   python -m doom_perception.play --wad /path/to/chex.wad --weights doom_perception/net_chex.pt --new-game
+   ```
+
+How well it plays: poorly. It walks, opens doors and fights, but rarely finishes. Chex Quest's E1M1 needs a blue and then a red key, and
+this player has no rule for keys yet. An earlier Chex network finished 2 of 48 test flights of E1M1 from pictures (26 died, 20 ran out of
+the 300 s). `net_chex.pt` is a later one that finds more of E1M1's exit switch in pictures (76% of its columns against 65%) and has not yet been
+flown 48 times on this code. It trained on E1M2 to E1M5 and on pictures made before `chex.deh` was applied.
+
 ## Setup for the Linux engine
 
 Only for training, scoring and test flights.
@@ -95,6 +139,31 @@ python -m doom_perception.evaluate --data data/test --wad $WAD --weights data/ne
 
 The included network was trained in these two rounds (two shards of `c` were lost), on a GPU, with `--width 32`. The commands have not
 been rerun as written.
+
+### Chex Quest
+
+`games.py` holds what differs between the games: which textures are doors, which floors are slime, which switch art counts,
+and the training levels. Eleven of Chex Quest's `SW1` textures are bare walls and photographs; only the art named there is
+labelled as a switch or swapped in. The game is told by the WAD's file name, `chex.wad`, which needs `chex.deh` beside it.
+The engine is built without a DeHackEd reader, so `engine/deh.c` applies that patch to the thing and frame tables before the
+game starts: it is what makes the two common enemies strike only from close by. It stops at any line it cannot apply.
+Sprite and digit names are DOOM's, so the rest is shared. Chex Quest has its own network; pass it with `--weights`. Its E1M1
+is the test level. E1M6 and later are
+DOOM's levels left in the WAD and drawn with Chex Quest's art; they are used for training only.
+
+```bash
+export CHEX=/path/to/chex.wad
+REST="16 17 18 19 21 22 23 24 25 26 27 28 29 31 32 33 34 35 36 37 38 39 41 42 43 44 45 46 47 48 49"
+$D --wad $CHEX --out chex/train/a --frames 140000 --shards 400 --seed 101                 # E1M2-E1M5; small shards, as
+$D --wad $CHEX --out chex/train/b --frames 70000 --shards 200 --seed 2 --shuffle          # the engine quits often there
+$D --wad $CHEX --out chex/train/c --frames 64000 --shards 160 --seed 5 --maps $REST
+$D --wad $CHEX --out chex/train/d --frames 48000 --shards 16 --seed 77 --facing
+$D --wad $CHEX --out chex/train/g --frames 48000 --shards 120 --seed 80 --facing --swap-switches
+$D --wad $CHEX --out chex/train/h --frames 40000 --shards 100 --seed 81 --facing --swap-switches --maps $REST
+python -m doom_perception.train --data chex/train --wad $CHEX --out chex/net.pt --batch 64 --steps 60000
+$D --wad $CHEX --out chex/test --maps 11 --frames 6000 --shards 6 --seed 501 --test-level
+python -m doom_perception.evaluate --data chex/test --wad $CHEX --weights chex/net.pt
+```
 
 ## Fly
 

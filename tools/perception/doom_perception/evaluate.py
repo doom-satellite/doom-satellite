@@ -17,6 +17,7 @@ def score(frames, see, threshold=0.4, near=800.0, batch=32):
     clean_false = clean = 0
     z_err, walls, blocks, right_type, turned = [], [], [], [], []
     kinds = np.zeros((len(WALL_KINDS), 3), int)
+    either = np.zeros(3, int)  # switch or exit switch: one art can be either, and the pilot goes to both alike
     for i in range(0, len(frames), batch):
         chunk = frames[i : i + batch]
         x = see.pal[torch.from_numpy(np.array(chunk["pixels"])).long().to(see.device)].permute(0, 3, 1, 2)
@@ -55,6 +56,8 @@ def score(frames, see, threshold=0.4, near=800.0, batch=32):
             for k in range(len(WALL_KINDS)):
                 t, p = r["block_kind"] == k, f["block_kind"] == k
                 kinds[k] += (t & p).sum(), (t & ~p).sum(), (~t & p).sum()
+            t, p = np.isin(r["block_kind"], (3, 4)), np.isin(f["block_kind"], (3, 4))
+            either += (t & p).sum(), (t & ~p).sum(), (~t & p).sum()
     walls, blocks, turned = np.concatenate(walls), np.concatenate(blocks), np.degrees(np.concatenate(turned))
     return {
         "frames": len(frames),
@@ -66,6 +69,7 @@ def score(frames, see, threshold=0.4, near=800.0, batch=32):
         "eye-level distance error, median": float(np.median(walls)), "p90": float(np.percentile(walls, 90)),
         "obstacle distance error, median": float(np.median(blocks)), "p90 ": float(np.percentile(blocks, 90)),
         **{f"{WALL_KINDS[k]} columns found / correct": (round(kinds[k][0] / max(kinds[k][:2].sum(), 1), 3), round(kinds[k][0] / max(kinds[k][0] + kinds[k][2], 1), 3)) for k in range(1, 6)},
+        "switch of either kind columns found / correct": (round(either[0] / max(either[:2].sum(), 1), 3), round(either[0] / max(either[0] + either[2], 1), 3)),
     }  # fmt: skip
 
 

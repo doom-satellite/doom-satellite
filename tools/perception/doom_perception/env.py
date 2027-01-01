@@ -7,6 +7,8 @@ import struct
 
 import numpy as np
 
+from .games import game
+
 W, VIEW_H, H = 320, 168, 200
 UP, DOWN, LEFT, RIGHT, STRAFE_L, STRAFE_R, USE, FIRE, SHIFT = 0xAD, 0xAF, 0xAC, 0xAE, 0xA0, 0xA1, 0xA2, 0xA3, 0xB6
 ESCAPE, ENTER = 0x1B, 0x0D
@@ -63,7 +65,13 @@ class DoomEnv:
             fn.restype = C.POINTER(ctype)
             return np.ctypeslib.as_array(fn(), shape)
 
-        lib.env_init(str(wad).encode(), episode, map_, skill)
+        if lib.env_init(str(wad).encode(), episode, map_, skill):
+            lib.env_error.restype = C.c_char_p
+            raise ValueError(lib.env_error().decode(errors="replace"))
+        look = game(wad)
+        kept = lib.env_set_look(" ".join(look.doors).encode(), " ".join(look.slime).encode(), " ".join(look.switches).encode())
+        if kept != len(look.switches) * 65536 + len(look.doors) * 256 + len(look.slime):
+            raise ValueError(f"{wad} lacks a slime floor of {look.name}, or {look.name} names more than the engine keeps")
         self.pixels = view("env_pixels", C.c_ubyte, (H, W))
         self.masks = view("env_masks", C.c_ubyte, (VIEW_H, W))
         self.wall_depth = view("env_wall_depth", C.c_float, (W,))
