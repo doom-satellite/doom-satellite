@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include "d_loop.h"
 #include "doomgeneric.h"
 #include "doomstat.h"
@@ -90,6 +91,13 @@ static int line_purpose(const line_t* line, int remote_door) {
     }
 }
 
+// What differs between games: the texture names doors are drawn with and the floors that look like slime (games.py).
+#define LOOK_LIMIT 16
+static char door_words[LOOK_LIMIT][9] = {"DOOR"};
+static int door_count = 1, slime_flats[LOOK_LIMIT], slime_count = -1;
+static char switch_words[LOOK_LIMIT][9];
+static int switch_count;
+
 static int drawn_as(const line_t* line, const char* word) {
     const side_t* side = &sides[line->sidenum[0]];
     const int faces[] = {side->toptexture, side->midtexture, side->bottomtexture};
@@ -102,11 +110,29 @@ static int drawn_as(const line_t* line, const char* word) {
     return 0;
 }
 
+// With switch art named, a switch counts only where that art is what the picture shows.
+static int drawn_as_switch(const line_t* line) {
+    const side_t* side = &sides[line->sidenum[0]];
+    const int faces[] = {side->toptexture, side->midtexture, side->bottomtexture};
+    if (!switch_count) return drawn_as(line, "SW1") || drawn_as(line, "SW2");
+    for (int i = 0; i < 3; i++) {
+        const char* name = faces[i] > 0 ? textures[texturetranslation[faces[i]]] : "";
+        if (strncmp(name, "SW1", 3) && strncmp(name, "SW2", 3)) continue;
+        for (int j = 0; j < switch_count; j++)
+            if (!strncmp(name + 3, switch_words[j], 5)) return 1;
+    }
+    return 0;
+}
+
 // Secret doors and lifts that work by pushing the wall look like any other wall, so a picture cannot tell them apart.
 static int line_kind(const line_t* line, int remote_door) {
     const int kind = line_purpose(line, remote_door);
-    if ((kind == DOOR || kind == LOCKED_DOOR) && !drawn_as(line, "DOOR")) return WALL;
-    if ((kind == SWITCH || kind == EXIT_SWITCH) && !drawn_as(line, "SW1") && !drawn_as(line, "SW2")) return WALL;
+    if (kind == DOOR || kind == LOCKED_DOOR) {
+        for (int i = 0; i < door_count; i++)
+            if (drawn_as(line, door_words[i])) return kind;
+        return WALL;
+    }
+    if ((kind == SWITCH || kind == EXIT_SWITCH) && !drawn_as_switch(line)) return WALL;
     return kind;
 }
 
@@ -213,12 +239,38 @@ static void label_sprites(void) {
         }
 }
 
+// Copies the next word of a space-separated list, cut to a lump name's 8 characters. Returns what follows it, or 0 at the end.
+static const char* next_word(const char* list, char* word) {
+    int n = 0;
+    memset(word, 0, 9);
+    while (*list == ' ') list++;
+    if (!*list) return 0;
+    for (; *list && *list != ' '; list++)
+        if (n < 8) word[n++] = *list;
+    return list;
+}
+
+// Space-separated door texture words, slime floor names and the switch art env_swap_switches may draw, named without
+// SW1 or SW2; none means all of it. Call after env_init. Words past LOOK_LIMIT and floors the WAD lacks are left out.
+// Returns how many of each it kept, as switches * 65536 + doors * 256 + floors.
+int env_set_look(const char* doors, const char* slime_names, const char* switches) {
+    char word[9];
+    door_count = slime_count = switch_count = 0;
+    while (switches && switch_count < LOOK_LIMIT && (switches = next_word(switches, word))) memcpy(switch_words[switch_count++], word, 9);
+    while (doors && door_count < LOOK_LIMIT && (doors = next_word(doors, word))) memcpy(door_words[door_count++], word, 9);
+    while (slime_names && slime_count < LOOK_LIMIT && (slime_names = next_word(slime_names, word)))
+        if (W_CheckNumForName(word) >= 0) slime_flats[slime_count++] = R_FlatNumForName(word);
+    return switch_count * 65536 + door_count * 256 + slime_count;
+}
+
 // Where green slime shows: visible pixels in each 4x4 cell. The floor's texture is what a picture can reveal, not its damage.
 static void label_slime(void) {
-    const int first = R_FlatNumForName("NUKAGE1");
+    if (slime_count < 0) env_set_look("DOOR", "NUKAGE1 NUKAGE2 NUKAGE3", 0);
     memset(slime, 0, sizeof slime);
     for (const visplane_t* p = visplanes; p < lastvisplane; p++) {
-        if (p->picnum < first || p->picnum > first + 2 || p->height >= viewz) continue;
+        int is_slime = 0;
+        for (int i = 0; i < slime_count; i++) is_slime |= p->picnum == slime_flats[i];
+        if (!is_slime || p->height >= viewz) continue;
         for (int x = p->minx; x <= p->maxx; x++)
             for (int y = p->top[x]; y <= p->bottom[x] && y < viewheight; y++)
                 if (!masks[y][x]) slime[y / 4][x / 4]++;
@@ -227,15 +279,47 @@ static void label_slime(void) {
 
 const unsigned char* env_slime(void) { return &slime[0][0]; }
 
-void env_init(const char* wad, int episode, int map, int skill) {
+int deh_apply(const char* text, size_t size, char* why, size_t why_size);
+static char init_error[200];
+
+const char* env_error(void) { return init_error; }
+
+// Chex Quest is DOOM's program with chex.deh applied, and is told by its file name, as the engine tells it.
+static int patch_chex(const char* wad) {
+    static char text[65536], why[120];
+    char path[1024];
+    const char* name = strrchr(wad, '/');
+    name = name ? name + 1 : wad;
+    if (strcasecmp(name, "chex.wad"))
+        return 0;
+    if (snprintf(path, sizeof path, "%.*schex.deh", (int)(name - wad), wad) >= (int)sizeof path)
+        return snprintf(init_error, sizeof init_error, "the path to chex.wad is too long"), 1;
+    FILE* f = fopen(path, "rb");
+    size_t size = f ? fread(text, 1, sizeof text, f) : 0;
+    int bad = !f || ferror(f) || size == sizeof text;
+    if (f)
+        fclose(f);
+    if (bad)
+        return snprintf(init_error, sizeof init_error, "%s is needed beside chex.wad and is missing, unreadable or over %d bytes", path, (int)sizeof text - 1), 1;
+    int line = deh_apply(text, size, why, sizeof why);
+    if (line)
+        snprintf(init_error, sizeof init_error, "%.40s line %d: %s", path + (strlen(path) > 40 ? strlen(path) - 40 : 0), line, why);
+    return line;
+}
+
+// Returns 0 once the engine is running, else nonzero with the reason in env_error().
+int env_init(const char* wad, int episode, int map, int skill) {
     static char e[4], m[4], k[4];
     static char* argv[] = {"doom", "-iwad", 0, "-nosound", "-skill", k, "-warp", e, m, 0};
+    if (patch_chex(wad))
+        return 1;
     argv[2] = strdup(wad);
     snprintf(e, sizeof e, "%d", episode);
     snprintf(m, sizeof m, "%d", map);
     snprintf(k, sizeof k, "%d", skill);
     singletics = true;  // one game tic per frame, as DoomEngine runs it on the Teensy
     doomgeneric_Create(episode ? 9 : 4, argv);  // without a level it runs the demo loop, as the Teensy does at boot
+    return 0;
 }
 
 void env_key(int pressed, int code) {
@@ -299,11 +383,15 @@ void env_swap_switches(unsigned seed) {
     srand(seed);
     for (int i = 1; i < numtextures; i++) {
         const char* name = textures[i];
-        if (!strncmp(name, "SW1", 3) && n < 64) off[n++] = i;
-        if (!strncmp(name, "SW2", 3) && m < 64) on[m++] = i;
+        int drawn = !switch_count;
+        for (int j = 0; j < switch_count; j++) drawn |= !strncmp(name + 3, switch_words[j], 5);
+        if (drawn && !strncmp(name, "SW1", 3) && n < 64) off[n++] = i;
+        if (drawn && !strncmp(name, "SW2", 3) && m < 64) on[m++] = i;
     }
-    for (int i = 0; i < n; i++) texturetranslation[off[i]] = off[rand() % n];
-    for (int i = 0; i < m; i++) texturetranslation[on[i]] = on[rand() % m];
+    for (int i = 1; i < numtextures; i++)
+        if (n && !strncmp(textures[i], "SW1", 3)) texturetranslation[i] = off[rand() % n];
+    for (int i = 1; i < numtextures; i++)
+        if (m && !strncmp(textures[i], "SW2", 3)) texturetranslation[i] = on[rand() % m];
 }
 
 void env_bounds(float* box) {
