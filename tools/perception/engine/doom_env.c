@@ -90,6 +90,11 @@ static int line_purpose(const line_t* line, int remote_door) {
     }
 }
 
+// What differs between games: the texture names doors are drawn with and the floors that look like slime (games.py).
+#define LOOK_LIMIT 16
+static char door_words[LOOK_LIMIT][9] = {"DOOR"};
+static int door_count = 1, slime_flats[LOOK_LIMIT], slime_count = -1;
+
 static int drawn_as(const line_t* line, const char* word) {
     const side_t* side = &sides[line->sidenum[0]];
     const int faces[] = {side->toptexture, side->midtexture, side->bottomtexture};
@@ -105,7 +110,11 @@ static int drawn_as(const line_t* line, const char* word) {
 // Secret doors and lifts that work by pushing the wall look like any other wall, so a picture cannot tell them apart.
 static int line_kind(const line_t* line, int remote_door) {
     const int kind = line_purpose(line, remote_door);
-    if ((kind == DOOR || kind == LOCKED_DOOR) && !drawn_as(line, "DOOR")) return WALL;
+    if (kind == DOOR || kind == LOCKED_DOOR) {
+        for (int i = 0; i < door_count; i++)
+            if (drawn_as(line, door_words[i])) return kind;
+        return WALL;
+    }
     if ((kind == SWITCH || kind == EXIT_SWITCH) && !drawn_as(line, "SW1") && !drawn_as(line, "SW2")) return WALL;
     return kind;
 }
@@ -213,12 +222,36 @@ static void label_sprites(void) {
         }
 }
 
+// Copies the next word of a space-separated list, cut to a lump name's 8 characters. Returns what follows it, or 0 at the end.
+static const char* next_word(const char* list, char* word) {
+    int n = 0;
+    memset(word, 0, 9);
+    while (*list == ' ') list++;
+    if (!*list) return 0;
+    for (; *list && *list != ' '; list++)
+        if (n < 8) word[n++] = *list;
+    return list;
+}
+
+// Space-separated door texture words and slime floor names. Call after env_init. Words past LOOK_LIMIT and floors the WAD
+// lacks are left out. Returns how many of each it kept, as doors * 256 + floors.
+int env_set_look(const char* doors, const char* slime_names) {
+    char word[9];
+    door_count = slime_count = 0;
+    while (doors && door_count < LOOK_LIMIT && (doors = next_word(doors, word))) memcpy(door_words[door_count++], word, 9);
+    while (slime_names && slime_count < LOOK_LIMIT && (slime_names = next_word(slime_names, word)))
+        if (W_CheckNumForName(word) >= 0) slime_flats[slime_count++] = R_FlatNumForName(word);
+    return door_count * 256 + slime_count;
+}
+
 // Where green slime shows: visible pixels in each 4x4 cell. The floor's texture is what a picture can reveal, not its damage.
 static void label_slime(void) {
-    const int first = R_FlatNumForName("NUKAGE1");
+    if (slime_count < 0) env_set_look("DOOR", "NUKAGE1 NUKAGE2 NUKAGE3");
     memset(slime, 0, sizeof slime);
     for (const visplane_t* p = visplanes; p < lastvisplane; p++) {
-        if (p->picnum < first || p->picnum > first + 2 || p->height >= viewz) continue;
+        int is_slime = 0;
+        for (int i = 0; i < slime_count; i++) is_slime |= p->picnum == slime_flats[i];
+        if (!is_slime || p->height >= viewz) continue;
         for (int x = p->minx; x <= p->maxx; x++)
             for (int y = p->top[x]; y <= p->bottom[x] && y < viewheight; y++)
                 if (!masks[y][x]) slime[y / 4][x / 4]++;

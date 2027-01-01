@@ -8,6 +8,7 @@ from multiprocessing import connection
 import numpy as np
 
 from . import env as E
+from .games import game
 from .labels import RECORD, record
 
 MOVES = [(), (), (E.UP,), (E.UP, E.SHIFT), (E.DOWN,), (E.LEFT,), (E.RIGHT,), (E.UP, E.LEFT), (E.UP, E.RIGHT), (E.STRAFE_L,), (E.STRAFE_R,)]
@@ -73,7 +74,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--wad", required=True)
     p.add_argument("--out", type=pathlib.Path, required=True, help="output directory")
-    p.add_argument("--maps", type=int, nargs="+", default=[12, 13, 14, 15, 16, 17, 18, 19], help="episode and map, such as 12 for E1M2")
+    p.add_argument("--maps", type=int, nargs="+", help="episode and map, such as 12 for E1M2; by default the game's training levels")
     p.add_argument("--frames", type=int, default=120000)
     p.add_argument("--shards", type=int, default=8)
     p.add_argument("--seed", type=int, default=0)
@@ -84,6 +85,7 @@ def main():
     p.add_argument("--swap-switches", action="store_true", help="draw each switch with the art of a random other one")
     p.add_argument("--test-level", action="store_true", help="allow E1M1 of DOOM's own WAD, which is kept for testing")
     a = p.parse_args()
+    a.maps = a.maps or list(game(a.wad).train)
     if 11 in a.maps and not (a.test_level or a.foreign):
         raise SystemExit("E1M1 is the test level; --test-level makes pictures of it, which must not be trained on")
     a.out.mkdir(parents=True, exist_ok=True)

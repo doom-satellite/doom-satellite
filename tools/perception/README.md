@@ -78,6 +78,27 @@ python -m doom_perception.evaluate --data data/test --wad $WAD --weights data/ne
 The included network was trained in these two rounds (two shards of `c` were lost), on a GPU, with `--width 32`. The commands have not
 been rerun as written.
 
+### Chex Quest
+
+`games.py` holds what differs between the games: which textures are doors, which floors are slime, and the training levels. The
+game is told by the WAD's file name, `chex.wad`, which needs `chex.deh` beside it. Sprite and digit names are DOOM's, so the
+rest is shared. Chex Quest has its own network; pass it with `--weights`. Its E1M1 is the test level. E1M6 and later are
+DOOM's levels left in the WAD and drawn with Chex Quest's art; they are used for training only.
+
+```bash
+export CHEX=/path/to/chex.wad
+REST="16 17 18 19 21 22 23 24 25 26 27 28 29 31 32 33 34 35 36 37 38 39 41 42 43 44 45 46 47 48 49"
+$D --wad $CHEX --out chex/train/a --frames 140000 --shards 400 --seed 101                 # E1M2-E1M5; small shards, as
+$D --wad $CHEX --out chex/train/b --frames 70000 --shards 200 --seed 2 --shuffle          # the engine quits often there
+$D --wad $CHEX --out chex/train/c --frames 80000 --shards 32 --seed 3 --maps $REST
+$D --wad $CHEX --out chex/train/d --frames 48000 --shards 16 --seed 77 --facing
+$D --wad $CHEX --out chex/train/e --frames 24000 --shards 8 --seed 78 --facing --swap-switches
+$D --wad $CHEX --out chex/train/f --frames 24000 --shards 16 --seed 79 --facing --maps $REST
+python -m doom_perception.train --data chex/train --wad $CHEX --out chex/net.pt --batch 64 --steps 60000
+$D --wad $CHEX --out chex/test --maps 11 --frames 6000 --shards 6 --seed 501 --test-level
+python -m doom_perception.evaluate --data chex/test --wad $CHEX --weights chex/net.pt
+```
+
 ## Fly
 
 ```bash
