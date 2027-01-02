@@ -645,9 +645,9 @@ class Keys(unittest.TestCase):
         self.p.world.pressed(self.switch)
         self.p.stuck_doors, self.p.given_up, self.p.spent = [self.door], [(self.door, 0)], {("door", 1, 2): 200}
 
-    def choose(self, drawn):
+    def choose(self, drawn, ashore=()):
         self.p.drawn = drawn
-        with unittest.mock.patch.object(World, "plan", return_value=([], [], [], lambda xy, within=0: None, lambda cell: [], [])):
+        with unittest.mock.patch.object(World, "plan", return_value=([], [], [], lambda xy, within=0: None, lambda cell: [], ashore)):
             self.p._choose((0.0, 0.0, 0.0))
 
     def cleared(self):
@@ -691,6 +691,17 @@ class Keys(unittest.TestCase):
         self.choose(pilot.START_OVER - pilot.NO_GOAL)
         self.choose(pilot.START_OVER)
         self.assertFalse(self.p.world.tried.any())
+
+    def test_making_for_the_shore_still_counts_as_nothing_to_go_for(self):
+        """A shore that cannot be reached, with the believed position wrong, must not hold the fresh start off for good."""
+        shore = [(40.0, np.array([-40.0, 0.0]), self.p.world.cell((-40.0, 0.0)))]
+        self.choose(pilot.START_OVER - pilot.NO_GOAL, shore)
+        self.assertEqual(self.p.goal_kind, "ashore")
+        self.choose(pilot.START_OVER - 1, shore)
+        self.assertFalse(self.cleared())
+        self.choose(pilot.START_OVER, shore)
+        self.assertTrue(self.cleared())
+        self.assertEqual(self.p.goal_kind, "ashore")  # and it still makes for the shore
 
     def test_nothing_is_cleared_while_there_is_still_somewhere_to_go(self):
         self.p.drawn = 10 * pilot.START_OVER

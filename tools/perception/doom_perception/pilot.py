@@ -237,17 +237,18 @@ class Pilot:
         options = [
             (c + 400 * sum(np.hypot(*(xy - g)) < 48 for g, _ in self.given_up), n, xy, cell) for c, n, xy, cell in options
         ]
-        if not options:  # nothing to go for: no reason to stand in slime
-            options = [(d, "ashore", xy, cell) for d, xy, cell in ashore]
         if not options:
-            self.goal, self.path = None, []
             self.idle = self.drawn if self.idle is None else self.idle
             if self.drawn >= self.start_over and self.drawn - self.idle >= NO_GOAL:  # a door may have been shut by chance, or opened since by a switch
                 self.start_over, self.idle = self.drawn + START_OVER, None
                 self.world.start_over()
                 self.stuck_doors, self.given_up, self.spent, self.door_tries = [], [], {}, 0
-            return
-        self.idle = None
+            options = [(d, "ashore", xy, cell) for d, xy, cell in ashore]  # nothing to go for is no reason to stand in slime; it is still no goal
+            if not options:
+                self.goal, self.path = None, []
+                return
+        else:
+            self.idle = None
         if self.goal is not None:  # stay with the current choice unless another is clearly better
             options = [(c - (25 if np.hypot(*(xy - self.goal)) < 80 else 0), n, xy, cell) for c, n, xy, cell in options]
         _, self.goal_kind, self.goal, cell = min(options, key=lambda o: o[0])
