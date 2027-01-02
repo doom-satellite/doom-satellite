@@ -11,7 +11,7 @@ ENGAGE_UNITS = 900.0
 OFF_LIMITS = -1
 KEY, KEY_SEEN_WITHIN = 11, 600.0  # object class, and how far off a key's place can be trusted
 KEY_WAIT = 300  # frames beside a key that is not picked up before it is given up
-START_OVER = 1800  # pictures between fresh starts when nothing is left to go for: a minute
+START_OVER, NO_GOAL = 1800, 900  # pictures the game draws between fresh starts when nothing is left to go for: a minute; and with no goal before one: a goal often comes back by itself within seconds
 BARREL, BLAST = 5, 128.0  # object class, and the damage of a barrel exploding right beside the player
 DOUBT = 16.0  # map units by which a barrel may be closer than it seems
 FIST = 64.0  # reach of a punch
@@ -64,7 +64,7 @@ class Pilot:
         self.dry = 0  # frames without a number for the ammunition: the fist is out
         self.use_until, self.use_again = -1, 0  # pressing Use on an opening door closes it, so press once and wait
         self.given_up = []
-        self.start_over = START_OVER
+        self.start_over, self.idle = START_OVER, None  # when the next fresh start may come; since when there has been no goal
         self.lost = False  # the believed position is off the map
         self.dodging = 0  # frames spent getting a barrel out of the line of fire
         self.stuck_doors = []  # where a door did not open
@@ -239,11 +239,13 @@ class Pilot:
         ]
         if not options:
             self.goal, self.path = None, []
-            if self.t >= self.start_over:  # a door may have been shut by chance, or opened since by a switch
-                self.start_over = self.t + START_OVER
+            self.idle = self.drawn if self.idle is None else self.idle
+            if self.drawn >= self.start_over and self.drawn - self.idle >= NO_GOAL:  # a door may have been shut by chance, or opened since by a switch
+                self.start_over, self.idle = self.drawn + START_OVER, None
                 self.world.start_over()
                 self.stuck_doors, self.given_up, self.spent, self.door_tries = [], [], {}, 0
             return
+        self.idle = None
         if self.goal is not None:  # stay with the current choice unless another is clearly better
             options = [(c - (25 if np.hypot(*(xy - self.goal)) < 80 else 0), n, xy, cell) for c, n, xy, cell in options]
         _, self.goal_kind, self.goal, cell = min(options, key=lambda o: o[0])

@@ -578,26 +578,55 @@ class Keys(unittest.TestCase):
         self.p.world.pressed(self.switch)
         self.p.stuck_doors, self.p.given_up, self.p.spent = [self.door], [(self.door, 0)], {("door", 1, 2): 200}
 
-    def choose(self, t):
-        self.p.t = self.p.world.t = t
+    def choose(self, drawn):
+        self.p.drawn = drawn
         with unittest.mock.patch.object(World, "plan", return_value=([], [], [], lambda xy, within=0: None, lambda cell: [])):
             self.p._choose((0.0, 0.0, 0.0))
 
+    def cleared(self):
+        return not (self.p.world.shut.any() or self.p.world.been(self.door) or self.p.stuck_doors)
+
     def test_everything_written_off_is_tried_again_once_a_minute(self):
+        self.choose(pilot.START_OVER - pilot.NO_GOAL)
         self.choose(pilot.START_OVER - 1)
-        self.assertTrue(self.p.world.shut.any() and self.p.world.been(self.door) and self.p.stuck_doors)
+        self.assertFalse(self.cleared())
         self.choose(pilot.START_OVER)
-        self.assertFalse(self.p.world.shut.any() or self.p.world.been(self.door))
+        self.assertTrue(self.cleared())
         self.assertFalse((self.p.world.retry > self.p.world.t).any())
-        self.assertEqual((self.p.stuck_doors, self.p.given_up, self.p.spent), ([], [], {}))
+        self.assertEqual((self.p.given_up, self.p.spent), ([], {}))
         self.p.world.mark(self.p.world.shut, self.door, radius=4)  # it stays shut again
+        self.choose(pilot.START_OVER + 1)
         self.choose(2 * pilot.START_OVER - 1)
         self.assertTrue(self.p.world.shut.any())
         self.choose(2 * pilot.START_OVER)
         self.assertFalse(self.p.world.shut.any())
 
+    def test_a_short_spell_without_a_goal_clears_nothing(self):
+        """Counted in the pictures the game drew, not those handled: the pilot's own count stands still here."""
+        late = 10 * pilot.START_OVER
+        cell = self.p.world.cell((100.0, 0.0))
+        plan = ([(100.0, 5, cell)], [], [], lambda xy, within=0: None, lambda c: [np.array([100.0, 0.0])])
+        self.choose(late)
+        self.choose(late + pilot.NO_GOAL - 1)
+        self.assertFalse(self.cleared())
+        self.p.drawn = late + pilot.NO_GOAL
+        with unittest.mock.patch.object(World, "plan", return_value=plan):  # a goal came back by itself
+            self.p._choose((0.0, 0.0, 0.0))
+        self.choose(late + pilot.NO_GOAL + 1)
+        self.choose(late + 2 * pilot.NO_GOAL)
+        self.assertFalse(self.cleared())
+        self.choose(late + 2 * pilot.NO_GOAL + 1)
+        self.assertTrue(self.cleared())
+
+    def test_walls_already_tried_are_tried_again(self):
+        self.p.world.pressed((200.0, 0.0))
+        self.assertTrue(self.p.world.tried.any())
+        self.choose(pilot.START_OVER - pilot.NO_GOAL)
+        self.choose(pilot.START_OVER)
+        self.assertFalse(self.p.world.tried.any())
+
     def test_nothing_is_cleared_while_there_is_still_somewhere_to_go(self):
-        self.p.t = self.p.world.t = 10 * pilot.START_OVER
+        self.p.drawn = 10 * pilot.START_OVER
         cell = self.p.world.cell((100.0, 0.0))
         plan = ([(100.0, 5, cell)], [], [], lambda xy, within=0: None, lambda c: [np.array([100.0, 0.0])])
         with unittest.mock.patch.object(World, "plan", return_value=plan):

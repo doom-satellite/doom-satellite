@@ -389,10 +389,12 @@ class World:
         self.stood[:] = False
 
     def start_over(self):
-        """Nothing is left to go for: every door that stayed shut or was stood at, and every switch pressed, is worth another try."""
+        """Nothing is left to go for: every door that stayed shut or was stood at, every switch pressed and every wall tried is worth
+        another try."""
         self.shut[:] = False
         self.stood[:] = False
         self.retry[:] = 0
+        self.tried[:] = False
 
     def pressed(self, xy):
         """Use was pressed on this wall. If it is a switch, try again later, waiting longer each time."""
