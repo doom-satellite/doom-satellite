@@ -22,7 +22,7 @@ EYE, SUNK, DEEPEST = 41.0, 24.0, 96.0  # height of the player's eyes above the f
 FALL, PAST, LOOK_DOWN = 150.0, np.arange(0.0, 60.0, 12.0), 120.0  # extra cost of each cell just past a drop too tall to climb back, how far past it they lie, and from how close the floor below shows where the player would land
 AWASH = 0.7  # share of the lowest floor in view that is slime when the player stands in it
 DROWN = 0.0  # extra cost of a goal that lies in slime
-WADE = 600.0  # extra cost of a wall to try or an unknown edge where the player would stand in slime: each next one is only a few cells on, and the floor takes health all the while
+WADE = 600.0  # extra cost of a wall to try, an unknown edge or unwalked floor where the player would stand in slime: each next one is only a few cells on, and the floor takes health all the while
 SOUND = 50.0  # health from which slime costs no more than SLIME; below it the cost grows as the square of what is missing
 LEVEL = np.arange(160.0, SEE_HIT, 12.0)  # distances at which floor in view with no drop before it is taken to be level; an edge closer than 90 is below the picture, and the floor past it looks level
 HIDDEN = 12  # points voted on along the hidden part of a pit
@@ -153,11 +153,11 @@ class World:
         c = self.cell(xy)
         return bool((self.slime[max(c[0] - 4, 0) : c[0] + 5, max(c[1] - 4, 0) : c[1] + 5] > 0.5).any())
 
-    def brink(self, xy):
-        """Is there slime or a drop within three cells of this place?"""
+    def brink(self, xy, slime=True):
+        """Is there slime or a drop within three cells of this place? Or a drop alone, if not `slime`."""
         c = self.cell(xy)
         near = (slice(c[0] - 3, c[0] + 4), slice(c[1] - 3, c[1] + 4))
-        return bool(((self.slime[near] > 0.5) | (self.fall[near] > 0.5)).any())
+        return bool(((self.fall[near] > 0.5) | ((self.slime[near] > 0.5) & slime)).any())
 
     def wet(self, xy):
         """The floor at this place is known to be slime, whatever the picture showed."""
@@ -321,8 +321,8 @@ class World:
         untrodden = np.isfinite(dist) & (sub > 0) & (slime == 0) & (far > UNTRODDEN)
         treads = []
         if untrodden.any():
-            c = np.unravel_index(np.argmin(np.where(untrodden, dist, np.inf)), dist.shape)
-            treads.append((float(dist[c]), self.centre(np.array(c) + lo), np.array(c) + lo))
+            c = np.unravel_index(np.argmin(np.where(untrodden, dist + wade, np.inf)), dist.shape)
+            treads.append((float(dist[c] + wade[c]), self.centre(np.array(c) + lo), np.array(c) + lo))
 
         # The closest dry floor, for a player standing in slime with nothing better to go to.
         dry = np.isfinite(dist) & (sub > 0) & (slime == 0) & (self.odds[area] < -0.4)

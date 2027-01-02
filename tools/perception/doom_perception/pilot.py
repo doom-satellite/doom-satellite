@@ -356,7 +356,7 @@ class Pilot:
         d = np.hypot(*(np.array(self.path) - xy).T)
         i = int(d.argmin())
         wading = self.world.slime[tuple(self.world.cell(xy))] > 0.5  # no time to lose: the floor takes health
-        brink = self.world.brink(xy) and not wading  # beside slime or a drop: keep to the route, and do not run
+        brink = self.world.brink(xy, not wading)  # beside slime or a drop: keep to the route, and do not run. In slime only a drop counts
         while i < len(self.path) - 1 and d[i] < (24 if brink else 56):
             i += 1
         aim = self.path[i]
@@ -395,7 +395,7 @@ class Pilot:
         if self.t <= self.use_until:
             keys |= {USE}
         keys |= self._turn(error)
-        peek = not wading and self._peek(xy, percept, error)
+        peek = self._peek(xy, percept, error)
         if peek:
             return keys | {UP} if peek == "creep" and self.t % CREEP == 0 and abs(error) < np.radians(12) else keys
         if kind in (DOOR, LOCKED) and ahead < REACH and abs(error) < np.radians(30):

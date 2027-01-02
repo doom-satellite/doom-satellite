@@ -398,6 +398,11 @@ class Map(unittest.TestCase):
         (cost, _, cell), = w.plan((-200.0, 0.0, 0.0))[0]
         self.assertGreaterEqual(cost, WADE)
         self.assertLess(cost, 2 * WADE)
+        w = self.pool(True)
+        w.visited[:, :] = False  # floor not yet walked: the cell right beside the slime is not the one to go and stand on
+        (cost, _, cell), = w.plan((24.0, 0.0, 0.0))[2]
+        self.assertLess(cost, WADE)
+        self.assertFalse((w.slime[cell[0] - 1 : cell[0] + 2, cell[1] - 1 : cell[1] + 2] > 0.5).any())
 
     def test_slime_costs_more_to_cross_as_health_falls_and_no_more_from_half_health_up(self):
         w = self.pool(True)
@@ -419,6 +424,14 @@ class Map(unittest.TestCase):
         self.assertLess(p.goal[0], 40.0)
         self.assertGreater(p.goal[0], 0.0)  # the shore, not the far end of the dry half
         self.assertTrue(any({env.UP, env.SHIFT} <= k for k in keys))
+        p = pilot.Pilot((200.0, 0.0, np.pi))
+        p.world = self.pool(True)
+        p.world.tried[:, :] = True
+        p.world.fall[N // 2 + 8 : N // 2 + 11, N // 2 - 4 : N // 2 - 2] = 3.0  # a drop beside the way out: no running there
+        with unittest.mock.patch.object(World, "update"):
+            keys = [p.step((200.0 - 8.0 * step, 0.0, np.pi), view(400.0), hud) for step in range(6)]
+        self.assertEqual(p.goal_kind, "ashore")
+        self.assertFalse(any(env.SHIFT in k for k in keys))
         p = pilot.Pilot((-200.0, 0.0, 0.0))
         p.world = self.pool(True)
         p.world.tried[:, :] = True
