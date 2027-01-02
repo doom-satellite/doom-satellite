@@ -1,3 +1,5 @@
+import os
+import pathlib
 import unittest
 import unittest.mock
 from dataclasses import replace
@@ -9,6 +11,7 @@ from doom_perception.labels import COLUMN_X
 from doom_perception.localize import LATEST, Localizer, wiggle
 from doom_perception.world import CELL, DROWN, FALL, KEY_GONE, KEY_SIGHTINGS, MAX_KEYS, SHORE, SLIME, UNTRODDEN, N, World
 
+_LIB = pathlib.Path(env.__file__).parents[1] / "engine/build/libdoomenv.so"
 SAFE = {env.UP, env.DOWN, env.LEFT, env.RIGHT, env.STRAFE_L, env.STRAFE_R, env.USE, env.FIRE, env.SHIFT}
 
 
@@ -66,13 +69,16 @@ class PilotKeys(unittest.TestCase):
     def test_a_damaging_floor_does_not_keep_it_turning_on_the_spot(self):
         # Ten losses of health in 352 pictures. A floor's amount at a floor's beat: the first loss begins a turn, the second ends it, and
         # no other begins. Off the beat, another amount, or a blow: one turn after another.
-        floor = ((10, 32, 1, 32), (5, 34, 1, 34), (20, 24, 1, 24), (4, 28, 1, 28))
-        for lost, every, turns, turning in (*floor, (10, 23, 3, 225), (10, 37, 3, 225), (12, 32, 4, 258), (24, 32, 4, 258)):
-            p, health, begun, turned = pilot.Pilot((0.0, 0.0, 0.0), close_foes=True), 300, set(), 0
-            p.step((0.0, 0.0, 0.0), view(400.0), dict(health=health, ammo=50, armor=0))
+        # With armour the floor takes less health and some armour: 4 and 1 of 5. Four health with the armour untouched is a blow.
+        floor = ((10, 0, 32, 1, 32), (5, 0, 34, 1, 34), (20, 0, 24, 1, 24), (4, 1, 28, 1, 28), (7, 3, 32, 1, 32))
+        blows = ((10, 0, 23, 3, 225), (10, 0, 37, 3, 225), (12, 0, 32, 4, 258), (24, 0, 32, 4, 258), (4, 0, 28, 4, 298))
+        for lost, saved, every, turns, turning in (*floor, *blows):
+            p, health, armour, begun, turned = pilot.Pilot((0.0, 0.0, 0.0), close_foes=True), 300, 100 if saved else 0, set(), 0
+            p.step((0.0, 0.0, 0.0), view(400.0), dict(health=health, ammo=50, armor=armour))
             for i in range(1, 353):
-                health -= lost if i % every == 0 and i <= 10 * every else 0
-                p.step((0.0, 0.0, 0.0), view(400.0), dict(health=health, ammo=50, armor=0))
+                if i % every == 0 and i <= 10 * every:
+                    health, armour = health - lost, armour - saved
+                p.step((0.0, 0.0, 0.0), view(400.0), dict(health=health, ammo=50, armor=armour))
                 turned += p.t < p.turn_round
                 begun.add(p.turn_round if p.turn_round > p.t else 0)
             self.assertEqual((len(begun - {0}), turned), (turns, turning), (lost, every))
@@ -377,8 +383,43 @@ class Map(unittest.TestCase):
         self.assertLessEqual(p.world.slime[here], 0)
         for _ in range(27):
             p.step((0.0, 0.0, 0.0), view(), dict(health=82, ammo=50, armor=0))
-        p.step((0.0, 0.0, 0.0), view(), dict(health=77, ammo=50, armor=0))  # and again 28 pictures on: 32 tics
+        p.step((0.0, 0.0, 0.0), view(), dict(health=77, ammo=50, armor=0))  # and again 28 pictures on: 32 tics at 35 a second
         self.assertGreater(p.world.slime[here], 0.5)
+
+    def test_a_floor_s_blow_is_told_by_the_game_s_armour_rule(self):
+        for health, armour, now, floor in [
+            (5, 0, 0, True), (10, 0, 0, True), (20, 0, 0, True),  # no armour
+            (4, 50, 49, True), (7, 50, 47, True), (14, 50, 44, True),  # green armour saves a third
+            (3, 150, 148, True), (5, 150, 145, True), (10, 150, 140, True),  # blue armour saves half
+            (18, 2, 0, True), (17, 3, 0, True), (9, 1, 0, True),  # the last of the armour
+            (5, 50, 50, False), (4, 50, 50, False), (3, 0, 0, False), (14, 50, 40, False), (18, 50, 48, False), (8, 0, 0, False),
+            (3, None, None, True), (4, None, 50, True), (14, 50, None, True), (18, None, None, False), (6, None, None, False),
+        ]:
+            self.assertEqual(pilot.floor_took(health, armour, now), floor, (health, armour, now))
+
+    @unittest.skipUnless(os.environ.get("WAD") and _LIB.exists(), "set WAD to doom1.wad and build the engine")
+    def test_the_engine_s_own_damaging_floor_is_recognised_by_its_beat(self):
+        e = env.DoomEnv(os.environ["WAD"], monsters=False)
+        e.teleport(3054.0, -3176.0, 0.0)  # E1M1's slime pool
+        health = [e.step(labels=False).health for _ in range(150)]
+        self.assertEqual(e.state().sector_special, 7)
+        hits = [i for i in range(1, len(health)) if health[i] < health[i - 1]]
+        self.assertGreaterEqual(len(hits), 3)
+        for gap in np.diff(hits):
+            self.assertTrue(pilot.SCALD_EVERY[0] <= gap <= pilot.SCALD_EVERY[1], gap)
+        for keep in (1, 2, 3, 5):  # a player that handles every picture, every second one, and slower still
+            p, last = pilot.Pilot((0.0, 0.0, 0.0)), -1
+            for i in range(keep - 1, hits[1] + keep, keep):
+                p.step((0.0, 0.0, 0.0), view(), dict(health=health[i], ammo=50, armor=0), i - last)
+                last = i
+            self.assertGreater(p.world.slime[tuple(p.world.cell((0.0, 0.0)))], 0.5, keep)
+
+    def test_the_beat_is_counted_in_pictures_the_game_drew_not_in_those_the_player_handled(self):
+        for frames, slime in ((1, False), (2, True), (3, False)):  # 16 pictures handled are 16, 32 or 48 drawn
+            p = pilot.Pilot((0.0, 0.0, 0.0))
+            for health in [100] * 5 + [95] * 16 + [90]:
+                p.step((0.0, 0.0, 0.0), view(), dict(health=health, ammo=50, armor=0), frames)
+            self.assertEqual(p.world.slime[tuple(p.world.cell((0.0, 0.0)))] > 0.5, slime, frames)
 
     def test_one_such_loss_is_enough_where_slime_has_been_seen_close_by(self):
         p = pilot.Pilot((0.0, 0.0, 0.0))
