@@ -22,6 +22,8 @@ EYE, SUNK, DEEPEST = 41.0, 24.0, 96.0  # height of the player's eyes above the f
 FALL, PAST, LOOK_DOWN = 150.0, np.arange(0.0, 60.0, 12.0), 120.0  # extra cost of each cell just past a drop too tall to climb back, how far past it they lie, and from how close the floor below shows where the player would land
 AWASH = 0.7  # share of the lowest floor in view that is slime when the player stands in it
 DROWN = 0.0  # extra cost of a goal that lies in slime
+WADE = 600.0  # extra cost of a wall to try, an unknown edge or unwalked floor where the player would stand in slime: each next one is only a few cells on, and the floor takes health all the while
+SOUND = 50.0  # health from which slime costs no more than SLIME; below it the cost grows as the square of what is missing
 LEVEL = np.arange(160.0, SEE_HIT, 12.0)  # distances at which floor in view with no drop before it is taken to be level; an edge closer than 90 is below the picture, and the floor past it looks level
 HIDDEN = 12  # points voted on along the hidden part of a pit
 UNTRODDEN = 160.0  # floor further than this from everywhere the player has stood is worth walking over
@@ -37,6 +39,7 @@ class World:
         self.penalty = np.zeros((N, N), np.float32)
         self.fall = np.zeros((N, N), np.float32)  # above zero is floor just past a drop too tall to climb back up
         self.slime = np.zeros((N, N), np.float32)  # above zero is slime, below zero is ordinary floor
+        self.dread = 1.0  # how many times dearer slime is for a player short of health
         self.felt = {}  # cells the player has bumped into: times touched, and when to stop believing it
         self.t = 0
         self.visited = np.zeros((N, N), bool)
@@ -150,11 +153,11 @@ class World:
         c = self.cell(xy)
         return bool((self.slime[max(c[0] - 4, 0) : c[0] + 5, max(c[1] - 4, 0) : c[1] + 5] > 0.5).any())
 
-    def brink(self, xy):
-        """Is there slime or a drop within three cells of this place?"""
+    def brink(self, xy, slime=True):
+        """Is there slime or a drop within three cells of this place? Or a drop alone, if not `slime`."""
         c = self.cell(xy)
         near = (slice(c[0] - 3, c[0] + 4), slice(c[1] - 3, c[1] + 4))
-        return bool(((self.slime[near] > 0.5) | (self.fall[near] > 0.5)).any())
+        return bool(((self.fall[near] > 0.5) | ((self.slime[near] > 0.5) & slime)).any())
 
     def floor(self, xy, drops_seen):
         """Is this place floor the player can step back onto: walked over, or seen with no drop before it, and not slime? Floor below a
@@ -272,15 +275,21 @@ class World:
         """Extra cost of each cell for slime and for floor just past a drop, and SHORE on the two cells beside either."""
         wet, fall = self.slime[area] > 0.5, self.fall[area] > 0.5
         shore = SHORE * ndimage.binary_dilation(wet | fall, iterations=2) if SHORE else 0.0
-        return np.where(wet, SLIME, np.where(fall, FALL, shore))
+        return np.where(wet, SLIME * self.dread, np.where(fall, FALL, shore))
+
+    def health(self, health):
+        """The less health is left, the dearer slime is to cross."""
+        self.dread = float(np.clip((SOUND / max(health, 1.0)) ** 2, 1.0, 16.0))
 
     @staticmethod
     def _wade(slime):
-        """Extra cost of a goal on a cell with this slime cost."""
-        return DROWN if slime >= SLIME else 0.0
+        """Extra cost of standing about on each cell, given their slime costs. The cell next to slime counts as slime: along a wall
+        the map often leaves a strip unmarked."""
+        return np.where(ndimage.grey_dilation(slime, size=(3, 3)) >= SLIME, WADE, 0.0)
 
     def plan(self, pose):
-        """Frontier cells, walls to try, floor not yet walked, and functions giving the cost of reaching a place and the route to it."""
+        """Frontier cells, walls to try, floor not yet walked, functions giving the cost of reaching a place and the route to it, and the
+        closest dry floor if the player stands in slime."""
         start = self.cell(pose[:2])
         cost, _ = self.costs()
         near = tuple(slice(max(c - 2, 0), c + 3) for c in start)
@@ -293,14 +302,15 @@ class World:
         dist, _ = search.find_costs([tuple(start - lo)])
         unknown = np.abs(self.odds[lo[0] : hi[0], lo[1] : hi[1]]) < 0.2
         slime = self._wet((slice(lo[0], hi[0]), slice(lo[1], hi[1])))
+        wade = self._wade(slime)
         frontier = np.isfinite(dist) & (sub - slime < 5) & ndimage.binary_dilation(unknown)
         labels, n = ndimage.label(frontier, np.ones((3, 3)))
         clusters = []
         for i, box in enumerate(ndimage.find_objects(labels), 1):
             cells = np.argwhere(labels[box] == i) + [box[0].start, box[1].start]
             if len(cells) >= 3:
-                best = cells[np.argmin(dist[cells[:, 0], cells[:, 1]])]
-                clusters.append((float(dist[tuple(best)]) + self._wade(slime[tuple(best)]), len(cells), best + lo))
+                far = dist[cells[:, 0], cells[:, 1]] + wade[cells[:, 0], cells[:, 1]]
+                clusters.append((float(far.min()), len(cells), cells[np.argmin(far)] + lo))
 
         # Places to try for a door that was not recognised: beside a wall with unseen ground behind it, dead ends first.
         area = tuple(slice(a, b) for a, b in zip(lo, hi))
@@ -310,18 +320,25 @@ class World:
         probes = []
         if beside.any():
             lonely = np.minimum(ndimage.distance_transform_edt(~self.visited[area]), 20)
-            c = np.unravel_index(np.argmin(np.where(beside, dist - 6 * lonely, np.inf)), dist.shape)
+            c = np.unravel_index(np.argmin(np.where(beside, dist + wade - 6 * lonely, np.inf)), dist.shape)
             walls = np.argwhere(wall & behind & ~self.tried[area])
             w = walls[np.argmin(np.hypot(*(walls - c).T))]
-            probes.append((float(dist[c]) + self._wade(slime[c]), self.centre(w + lo), np.array(c) + lo))
+            probes.append((float(dist[c] + wade[c]), self.centre(w + lo), np.array(c) + lo))
 
         # Floor that has been seen but never walked: a lift or a teleporter looks like any other floor until it is stepped on.
         far = ndimage.distance_transform_edt(~self.visited[area]) * CELL
         untrodden = np.isfinite(dist) & (sub > 0) & (slime == 0) & (far > UNTRODDEN)
         treads = []
         if untrodden.any():
-            c = np.unravel_index(np.argmin(np.where(untrodden, dist, np.inf)), dist.shape)
-            treads.append((float(dist[c]), self.centre(np.array(c) + lo), np.array(c) + lo))
+            c = np.unravel_index(np.argmin(np.where(untrodden, dist + wade, np.inf)), dist.shape)
+            treads.append((float(dist[c] + wade[c]), self.centre(np.array(c) + lo), np.array(c) + lo))
+
+        # The closest dry floor, for a player standing in slime with nothing better to go to.
+        dry = np.isfinite(dist) & (sub > 0) & (slime == 0) & (self.odds[area] < -0.4)
+        ashore = []
+        if slime[tuple(start - lo)] > 0 and dry.any():
+            c = np.unravel_index(np.argmin(np.where(dry, dist, np.inf)), dist.shape)
+            ashore.append((float(dist[c]), self.centre(np.array(c) + lo), np.array(c) + lo))
 
         def reach(xy, within=4):
             """Cheapest reachable cell close to a point, with its cost."""
@@ -336,7 +353,7 @@ class World:
         def route(cell):
             return [self.centre(np.array(c) + lo) for c in search.traceback(tuple(np.asarray(cell) - lo))]
 
-        return clusters, probes, treads, reach, route
+        return clusters, probes, treads, reach, route, ashore
 
     def mark(self, grid, xy, radius=1, value=True):
         c = self.cell(xy)
