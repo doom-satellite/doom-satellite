@@ -41,7 +41,7 @@ class KeyLink:
             self.env.hold(self.queue.pop(0)[1])
 
 
-KINDS = ["", "explore", "probe", "door", "switch", "key", "tread"]
+KINDS = ["", "explore", "probe", "door", "switch", "key", "tread", "ashore"]
 
 
 def fly(job):

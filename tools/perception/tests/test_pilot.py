@@ -9,7 +9,7 @@ import numpy as np
 from doom_perception import env, localize, pilot
 from doom_perception.labels import COLUMN_X
 from doom_perception.localize import LATEST, Localizer, wiggle
-from doom_perception.world import CELL, DROWN, FALL, KEY_GONE, KEY_SIGHTINGS, MAX_KEYS, SHORE, SLIME, UNTRODDEN, N, World
+from doom_perception.world import CELL, DROWN, FALL, KEY_GONE, KEY_SIGHTINGS, MAX_KEYS, SHORE, SLIME, SOUND, UNTRODDEN, WADE, N, World
 
 _LIB = pathlib.Path(env.__file__).parents[1] / "engine/build/libdoomenv.so"
 SAFE = {env.UP, env.DOWN, env.LEFT, env.RIGHT, env.STRAFE_L, env.STRAFE_R, env.USE, env.FIRE, env.SHIFT}
@@ -372,6 +372,60 @@ class Map(unittest.TestCase):
             w.update((float(x), 0.0, 0.0), np.full(n, 400.0 - x), np.zeros(n, int))
         for _, xy, _ in w.plan((392.0, 0.0, 0.0))[2]:
             self.assertGreater(abs(xy[1]), UNTRODDEN)  # only off to the sides of the line walked
+
+    @staticmethod
+    def pool(wet):
+        """A walled room 40 cells long and 9 wide around the start, unseen ground beyond its walls; slime in its far half if `wet`."""
+        w, c = World(0.0, 0.0), N // 2
+        w.odds[c - 21 : c + 21, c - 6 : c + 7] = 1.0
+        w.odds[c - 20 : c + 20, c - 4 : c + 5] = -1.0
+        w.visited[c - 20 : c + 20, c - 4 : c + 5] = True  # no floor left to walk over
+        if wet:
+            w.slime[c + 2 : c + 20, c - 4 : c + 5] = 3.0
+        return w
+
+    def test_unknown_ground_to_look_at_from_slime_or_right_beside_it_is_a_last_resort(self):
+        w, c = self.pool(True), N // 2
+        w.odds[[c - 21, c + 20], c - 4 : c + 5] = 0.0  # both ends open on to unseen ground: one dry, one in the slime
+        for x in (-200.0, 200.0):  # from the dry half, and from the middle of the slime
+            clusters = w.plan((x, 0.0, 0.0))[0]
+            self.assertEqual(len(clusters), 2)
+            for cost, _, cell in clusters:
+                self.assertEqual(cost >= WADE, cell[0] > c)
+        w.slime[c - 19 : c + 20, c - 4 : c + 5] = 3.0  # slime up to one cell short of the dry end
+        self.assertTrue(all(cost >= WADE for cost, _, _ in w.plan((-310.0, 0.0, 0.0))[0]))
+        w.odds[c - 21, c - 4 : c + 5] = 1.0  # only the end in the slime is left: it is still offered
+        (cost, _, cell), = w.plan((-200.0, 0.0, 0.0))[0]
+        self.assertGreaterEqual(cost, WADE)
+        self.assertLess(cost, 2 * WADE)
+
+    def test_slime_costs_more_to_cross_as_health_falls_and_no_more_from_half_health_up(self):
+        w = self.pool(True)
+        wet = (N // 2 + 10, N // 2)
+        for health, times in ((200, 1), (100, 1), (SOUND, 1), (SOUND / 2, 4), (SOUND / 3, 9), (1, 16)):
+            w.health(health)
+            self.assertAlmostEqual(w.costs()[0][wet], 1.0 + SLIME * times, places=3)
+            self.assertEqual(w.costs()[0][N // 2 - 10, N // 2], 1.0)
+
+    def test_standing_in_slime_with_nothing_to_go_for_the_pilot_makes_for_the_closest_dry_floor_at_a_run(self):
+        p, n = pilot.Pilot((200.0, 0.0, np.pi)), len(COLUMN_X)
+        p.world = self.pool(True)
+        p.world.tried[:, :] = True
+        hud, keys = dict(health=80, ammo=50, armor=0), []
+        with unittest.mock.patch.object(World, "update"):  # the map stays as built
+            for step in range(12):
+                keys.append(p.step((200.0 - 8.0 * step, 0.0, np.pi), view(400.0), hud))
+        self.assertEqual(p.goal_kind, "ashore")
+        self.assertLess(p.goal[0], 40.0)
+        self.assertGreater(p.goal[0], 0.0)  # the shore, not the far end of the dry half
+        self.assertTrue(any({env.UP, env.SHIFT} <= k for k in keys))
+        p = pilot.Pilot((-200.0, 0.0, 0.0))
+        p.world = self.pool(True)
+        p.world.tried[:, :] = True
+        with unittest.mock.patch.object(World, "update"):
+            for _ in range(12):
+                p.step((-200.0, 0.0, 0.0), view(400.0), hud)
+        self.assertIsNone(p.goal)  # standing dry it has nowhere to go
 
     def test_the_pilot_keeps_flying_when_it_leaves_the_grid(self):
         p = pilot.Pilot((0.0, 0.0, 0.0))

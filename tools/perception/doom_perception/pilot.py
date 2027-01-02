@@ -178,7 +178,7 @@ class Pilot:
         return keys
 
     def _choose(self, pose):
-        clusters, probes, treads, reach, route = self.world.plan(pose)
+        clusters, probes, treads, reach, route, ashore = self.world.plan(pose)
         options = []
         for kinds, name, votes, bonus in (((EXIT, SWITCH), "switch", 6, -50), ((DOOR, LOCKED), "door", 3, 10)):
             for xy in self.world.landmarks(kinds, votes, self.world.retry > self.world.t if name == "switch" else self.world.shut):
@@ -200,6 +200,8 @@ class Pilot:
         options = [
             (c + 400 * sum(np.hypot(*(xy - g)) < 48 for g, _ in self.given_up), n, xy, cell) for c, n, xy, cell in options
         ]
+        if not options:  # nothing to go for: no reason to stand in slime
+            options = [(d, "ashore", xy, cell) for d, xy, cell in ashore]
         if not options:
             self.goal, self.path = None, []
             return
@@ -230,6 +232,7 @@ class Pilot:
         if health is None:
             return
         self.health = health
+        self.world.health(health)
         if before is not None and floor_took(before - health, armour, self.armour) and self.t - self.foe_seen > FOE_GONE:
             since, self.scalded = self.drawn - self.scalded, self.drawn
             if SCALD_EVERY[0] <= since <= SCALD_EVERY[1] or self.world.slime_near(self.track[-1]):
@@ -352,7 +355,8 @@ class Pilot:
         # Follow the path a little way ahead of the player.
         d = np.hypot(*(np.array(self.path) - xy).T)
         i = int(d.argmin())
-        brink = self.world.brink(xy)  # beside slime or a drop: keep to the route, and do not run
+        wading = self.world.slime[tuple(self.world.cell(xy))] > 0.5  # no time to lose: the floor takes health
+        brink = self.world.brink(xy) and not wading  # beside slime or a drop: keep to the route, and do not run
         while i < len(self.path) - 1 and d[i] < (24 if brink else 56):
             i += 1
         aim = self.path[i]
@@ -391,7 +395,7 @@ class Pilot:
         if self.t <= self.use_until:
             keys |= {USE}
         keys |= self._turn(error)
-        peek = self._peek(xy, percept, error)
+        peek = not wading and self._peek(xy, percept, error)
         if peek:
             return keys | {UP} if peek == "creep" and self.t % CREEP == 0 and abs(error) < np.radians(12) else keys
         if kind in (DOOR, LOCKED) and ahead < REACH and abs(error) < np.radians(30):
