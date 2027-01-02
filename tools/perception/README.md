@@ -103,14 +103,19 @@ was given away free but has no open licence, so you need the right to use it, an
    python -m doom_perception.play --wad ~/chex/chex.wad --weights doom_perception/net_chex.pt --new-game
    ```
 
-How well it plays: poorly. It walks, opens doors and fights, but rarely finishes: about 1 flight in 14. Chex Quest's E1M1 needs a blue
-and then a red key. The key, door and unwalked-floor rules were flown there and add no finish: 5 of 96 without them, 4 of 96 with.
+How well it plays: poorly. It walks, opens doors and fights, but it has not been shown to play the level through. Chex Quest's E1M1
+needs a blue and then a red key to reach its exit switch at (1368, -2296). The level also ends when the player uses a plain cement
+wall 550 units from the start, from (-840, -896) to (-828, -884), which has no switch drawn on it. Nearly all the finishes below come
+from that wall: of the 24 finished flights whose logs were kept, 23 ended there and 1 at the real switch. So the Finished columns and
+"about 1 flight in 14" count how often the pilot happens to press that wall, not how often it plays the level. With the engine's truth
+for the picture and the position, 48 flights of 300 s took the blue key in 12, the red key in 5 and reached the exit switch in none.
+The death figures stand. The key, door and unwalked-floor rules were flown there and add no finish: 5 of 96 without them, 4 of 96 with.
 
 E1M1 from pictures and keys only, `net_chex.pt`, 300 s a flight, two sets of 48 starts, with the key and door rules (flown on `bc0c3a6`
 with the close-enemy rule merged in, and again at `2989e61` once it had its check for damaging floors; neither has the check for
 floor behind the player):
 
-| Starts | Pilot | Finished | Died | Out of time |
+| Starts | Pilot | Finished (at either exit line) | Died | Out of time |
 | --- | --- | --- | --- | --- |
 | 3000-3047 | without the close-enemy rule | 4 | 30 | 14 |
 | 3000-3047 | with it, before the floor check | 6 | 18 | 24 |
@@ -122,14 +127,14 @@ floor behind the player):
 | all 96 | with it, before the floor check | 7 | 32 | 57 |
 | all 96 | with it and the floor check (`2989e61`) | 6 | 32 | 58 |
 
-Do not read one set as the rate: the second set finishes 0 or 1 of 48. Before the key and door rules (`ed2c187`) the counts were close
+Do not read one set as the rate, nor a finish as the level played (see above): the second set finishes 0 or 1 of 48. Before the key and door rules (`ed2c187`) the counts were close
 to these: 5 of 96 finished without the close-enemy rule (59 died) and 7 of 96 with it (33 died). With 10% of the pictures missed, on
 4000-4047, also on `ed2c187`: 2 finished and 20 died without it, 1 finished and 12 died with it.
 
 The close-enemy rule is for Chex Quest only (`close_foes` in `games.py`; DOOM's pilot never runs it). Chex's common enemies strike only
 from close by, and most deaths came from one standing beside or behind the player, outside the picture. So after losing health with no
 enemy in view the pilot turns for up to 75 pictures (2.5 s at 30 a second) to find it, and it backs away while shooting at an enemy
-nearer than 96 units. The rule cuts deaths by about 40% (43% in these flights, 36% in a reviewer's) and adds few finishes: the flights it saves mostly run out of time instead.
+nearer than 96 units. The rule cuts deaths by about 40% (43% in these flights, 36% in a reviewer's) and adds no finishes worth the name (see above): the flights it saves mostly run out of time instead.
 That is shown on E1M1 only; a reviewer's 16 flights from the start of each of E1M2 to E1M5, on engine truth, had 27 deaths without the
 rule and 26 with (flown on `bc0aef5`, before the key and door rules and the floor check). A damaging floor takes health too, so a loss of a floor's amount at a floor's beat (24 to 36 pictures of the game after the
 last, counted whether the player saw them or not) starts no turn. It backs away only over floor it has walked, or has seen with no drop before
@@ -142,7 +147,7 @@ off after 30 s and 240 after 90 s, against 13 and 73 in DOOM's E1M1), and about 
 where none stands (a first count, not yet checked by eye); 13 of 32 flights looked at ended on the fist.
 
 Live, `play` against `standin` (12 runs each, one of each side by side, 300 s, before the key and door rules): without the rule 1
-finished, 3 died, 8 ran out of time; with it 2 finished, 3 died, 7 ran out of time. Twelve runs are too few to show the fewer deaths;
+finished, 3 died, 8 ran out of time; with it 2 finished, 3 died, 7 ran out of time (which exit line ended those three was not recorded). Twelve runs are too few to show the fewer deaths;
 the time per picture is the same (median 21 ms, 95th percentile 44 ms on four shared cores).
 
 `net_chex.pt` trained on E1M2 to E1M5 and on pictures made before `chex.deh` was applied.
