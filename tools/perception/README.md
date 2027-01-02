@@ -105,10 +105,12 @@ was given away free but has no open licence, so you need the right to use it, an
 
 How well it plays: poorly. It walks, opens doors and fights, but it has not been shown to play the level through. Chex Quest's E1M1
 needs a blue and then a red key to reach its exit switch at (1368, -2296). The level also ends when the player uses a plain cement
-wall 550 units from the start, from (-840, -896) to (-828, -884), which has no switch drawn on it. Nearly all the finishes below come
-from that wall: of the 24 finished flights whose logs were kept, 23 ended there and 1 at the real switch. So the Finished columns and
-"about 1 flight in 14" count how often the pilot happens to press that wall, not how often it plays the level. With the engine's truth
-for the picture and the position, 48 flights of 300 s took the blue key in 12, the red key in 5 and reached the exit switch in none.
+wall about 590 units from the start, from (-840, -896) to (-828, -884), which has no switch drawn on it. The finishes below are that
+wall, as far as the logs show: 25 finished flights had their logs kept, and all 20 flown with `net_chex.pt` ended there, none at the
+real switch. The other 5 were flown with the engine's truth for the picture instead of the network: 4 ended at the wall and 1 at the
+switch. So the Finished columns count how often the pilot happens to press that wall, not how often it plays the level. With the
+engine's truth for the picture and the position, 48 flights of 300 s took the blue key in 12, the red key in 5 and reached the exit
+switch in none (starts 5000-5047, flown on `78c0dea` merged with the door fix `02c9ddd`, which this branch does not have).
 The death figures stand. The key, door and unwalked-floor rules were flown there and add no finish: 5 of 96 without them, 4 of 96 with.
 
 E1M1 from pictures and keys only, `net_chex.pt`, 300 s a flight, two sets of 48 starts, with the key and door rules (flown on `bc0c3a6`
